@@ -1,0 +1,121 @@
+// Package client speaks the workspace HTTP API; it requires no server implementation packages.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type Client struct {
+	origin, token string
+	http          *http.Client
+}
+
+type Spec struct {
+	Description string `json:"description"`
+	Body        string `json:"body"`
+}
+
+type Skill struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Revision int64  `json:"revision"`
+	ReadOnly bool   `json:"read_only"`
+	Spec     Spec   `json:"spec"`
+	ETag     string `json:"-"`
+}
+
+type APIError struct {
+	Status int    `json:"-"`
+	Code   string `json:"code"`
+	Ref    string `json:"ref"`
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("workspace API: HTTP %d %s %s", e.Status, e.Code, e.Ref)
+}
+
+func New(origin, token string) (*Client, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || token == "" {
+		return nil, fmt.Errorf("expected an API origin and bearer token")
+	}
+	local := u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return nil, fmt.Errorf("HTTPS required outside loopback")
+	}
+	return &Client{strings.TrimSuffix(origin, "/"), token, &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func (c *Client) Get(ctx context.Context, name string) (Skill, error) {
+	return c.call(ctx, "GET", name, nil, "", false)
+}
+func (c *Client) Create(ctx context.Context, name string, spec Spec) (Skill, error) {
+	return c.call(ctx, "PUT", name, &spec, "", true)
+}
+func (c *Client) Update(ctx context.Context, name, etag string, spec Spec) (Skill, error) {
+	return c.call(ctx, "PUT", name, &spec, etag, false)
+}
+func (c *Client) Delete(ctx context.Context, name, etag string) error {
+	_, err := c.call(ctx, "DELETE", name, nil, etag, false)
+	return err
+}
+
+func (c *Client) call(ctx context.Context, method, name string, spec *Spec, etag string, create bool) (Skill, error) {
+	var out Skill
+	if !validName.MatchString(name) {
+		return out, fmt.Errorf("invalid skill name")
+	}
+	var body bytes.Buffer
+	if spec != nil {
+		if err := json.NewEncoder(&body).Encode(spec); err != nil {
+			return out, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+"/api/v1alpha1/skills/"+name, &body)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if spec != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if create {
+		req.Header.Set("If-None-Match", "*")
+	} else if method != "GET" {
+		if etag == "" || etag == "*" {
+			return out, fmt.Errorf("exact ETag required")
+		}
+		req.Header.Set("If-Match", etag)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer res.Body.Close()
+	if method == "DELETE" && res.StatusCode == 204 {
+		return out, nil
+	}
+	if res.StatusCode != 200 || method == "DELETE" {
+		problem := &APIError{Status: res.StatusCode}
+		_ = json.NewDecoder(res.Body).Decode(problem)
+		return out, problem
+	}
+	if err = json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return Skill{}, err
+	}
+	out.ETag = res.Header.Get("ETag")
+	if out.Name != name || out.ETag == "" || out.ID == "" || out.Revision < 1 {
+		return Skill{}, fmt.Errorf("invalid skill response")
+	}
+	return out, nil
+}
