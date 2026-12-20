@@ -56,7 +56,7 @@ Refresh reads the server definition. An external edit shows up as drift. Only HT
 
 ## Manage and import a rig
 
-[examples/rig/main.tf](examples/rig/main.tf) uses the public `0.1.0-alpha.2` rig routes, ahead of the checked-in alpha.1 snapshot. The resource uses `rig_id` (1–63 lowercase letters or digits separated by single hyphens) and `spec_json` (a `RigSpec` encoded with `jsonencode`). Supply a display `name` and `main.model` in `vendor/model` form. The example uses synthetic routes. Changing the display name updates the rig; changing `rig_id` replaces it. Use the data source for built-ins.
+[examples/rig/main.tf](examples/rig/main.tf) uses the `0.1.0-alpha.2` rig routes in the checked-in snapshot. The resource uses `rig_id` (1–63 lowercase letters or digits separated by single hyphens) and `spec_json` (a `RigSpec` encoded with `jsonencode`). Supply a display `name` and `main.model` in `vendor/model` form. The example uses synthetic routes. Changing the display name updates the rig; changing `rig_id` replaces it. Use the data source for built-ins.
 
 ```sh
 terraform import bonez_rig.review review-rig
@@ -69,7 +69,7 @@ The provider reads `/rigs/{rig_id}` and exposes `workspace_id`, `etag`, `ready` 
 
 ## Extend the alpha
 
-- Start with [the API contract](openapi.json) (`0.1.0-alpha.1`) and [the fixture](testkit/server.py). `fixture-admin` can write; `fixture-reader` can only read. `fixture-other` selects a second synthetic workspace to test credential changes. The fixture does not model production authentication or payload limits.
+- Start with [the API contract](openapi.json) (`0.1.0-alpha.2`) and [the fixture](testkit/server.py). `fixture-admin` can write; `fixture-reader` can only read. `fixture-other` selects a second synthetic workspace to test credential changes. The fixture does not model production authentication or payload limits.
 - Keep Terraform schema, state and diagnostics in [internal/provider](internal/provider). Pass request contexts through to [internal/client](internal/client). Replace that temporary client with a **pinned public release** of the independent Go SDK when available.
 - Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying.
 - Add offline CLI coverage for new behavior. Keep live credentials and publishing out of contributor jobs. Hosted workspace verification and registry release are separate follow-ups.
