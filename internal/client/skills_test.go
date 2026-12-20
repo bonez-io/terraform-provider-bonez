@@ -18,7 +18,7 @@ func TestSkillLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	c, err := api.Skills(ctx)
+	c, err := api.BindWorkspace(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

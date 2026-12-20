@@ -56,35 +56,35 @@ func New(origin, token string) (*Client, error) {
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// Skills binds requests to the authenticated workspace without mutating the shared client.
-type Skills struct {
+// BoundClient pins requests to the authenticated workspace without mutating the shared client.
+type BoundClient struct {
 	client      *Client
 	WorkspaceID string
 }
 
-func (c *Client) Skills(ctx context.Context) (*Skills, error) {
+func (c *Client) BindWorkspace(ctx context.Context) (*BoundClient, error) {
 	w, err := c.Workspace(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &Skills{client: c, WorkspaceID: w.ID}, nil
+	return &BoundClient{client: c, WorkspaceID: w.ID}, nil
 }
 
-func (c *Skills) Get(ctx context.Context, name string) (Skill, error) {
+func (c *BoundClient) Get(ctx context.Context, name string) (Skill, error) {
 	return c.call(ctx, "GET", name, nil, "", false)
 }
-func (c *Skills) Create(ctx context.Context, name string, spec Spec) (Skill, error) {
+func (c *BoundClient) Create(ctx context.Context, name string, spec Spec) (Skill, error) {
 	return c.call(ctx, "PUT", name, &spec, "", true)
 }
-func (c *Skills) Update(ctx context.Context, name, etag string, spec Spec) (Skill, error) {
+func (c *BoundClient) Update(ctx context.Context, name, etag string, spec Spec) (Skill, error) {
 	return c.call(ctx, "PUT", name, &spec, etag, false)
 }
-func (c *Skills) Delete(ctx context.Context, name, etag string) error {
+func (c *BoundClient) Delete(ctx context.Context, name, etag string) error {
 	_, err := c.call(ctx, "DELETE", name, nil, etag, false)
 	return err
 }
 
-func (c *Skills) call(ctx context.Context, method, name string, spec *Spec, etag string, create bool) (Skill, error) {
+func (c *BoundClient) call(ctx context.Context, method, name string, spec *Spec, etag string, create bool) (Skill, error) {
 	var out Skill
 	if !validName.MatchString(name) {
 		return out, fmt.Errorf("invalid skill name")

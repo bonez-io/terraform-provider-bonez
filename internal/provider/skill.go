@@ -65,31 +65,6 @@ func (r stringRule) ValidateString(_ context.Context, req validator.StringReques
 	}
 }
 
-// Only a new plan, import or data lookup may start without a workspace binding.
-func boundSkills(ctx context.Context, c *client.Client, diags *diag.Diagnostics, expected ...types.String) *client.Skills {
-	skills, err := c.Skills(ctx)
-	if err != nil {
-		detail := "Check the workspace URL and token."
-		var problem *client.APIError
-		if errors.As(err, &problem) {
-			detail = fmt.Sprintf("Workspace API: HTTP %d. %s", problem.Status, detail)
-		}
-		diags.AddError("Cannot verify Bonez workspace", detail)
-		return nil
-	}
-	for _, id := range expected {
-		if id.ValueString() == "" {
-			diags.AddError("Missing Bonez workspace binding", "Verify the workspace and reimport the skill by name before making changes.")
-			return nil
-		}
-		if id.ValueString() != skills.WorkspaceID {
-			diags.AddError("Bonez workspace changed", "The credential selects a different workspace than the plan or state. Restore the original workspace credentials and make a fresh plan.")
-			return nil
-		}
-	}
-	return skills
-}
-
 func skillNotFound(err error) bool {
 	var problem *client.APIError
 	return errors.As(err, &problem) && problem.Status == http.StatusNotFound && problem.Code == "skill_not_found"

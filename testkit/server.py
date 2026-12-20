@@ -1,4 +1,4 @@
-"""Disposable localhost-only fixture for workspace discovery and skills."""
+"""Disposable localhost-only fixture for workspace discovery, skills and rigs."""
 
 import json
 import re
@@ -6,6 +6,8 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
+
+from rigs import Rigs
 
 
 def discovery_pages():
@@ -18,8 +20,6 @@ def discovery_pages():
                                               next_cursor=None),
         ('loops', None): dict(items=[dict(name='demo-draft', state='draft', revision=None)], next_cursor='loop#2'),
         ('loops', 'loop#2'): dict(items=[dict(name='demo-review', state='active', revision=4)], next_cursor=None),
-        ('rigs', None): dict(items=[dict(id='custom', name='Custom', builtin=False, ready=False),
-                                    dict(id='default', name='Standard', builtin=True, ready=True)]),
         ('environments', None): dict(items=[dict(name='ci', state='building', enabled=True, shared=True),
                                             dict(name='dev', state='ready', enabled=True, shared=False)]),
         ('runners', None): dict(items=[dict(id='runner0', name='Old', tag='build', status='removed'),
@@ -55,6 +55,11 @@ class Handler(BaseHTTPRequestHandler):
         resource = parts.path.removeprefix('/api/v1alpha1/')
         if self.command == 'GET' and resource == 'workspace':
             return self.reply(200, workspace)
+        if resource == 'rigs' or resource.startswith('rigs/'):
+            rigs = self.server.other_rigs if other else self.server.rigs
+            return rigs.dispatch(self, workspace, auth == 'Bearer fixture-reader')
+        if self.command == 'POST':
+            return self.reply(404, {'code': 'unknown_path'})
         if self.command == 'GET' and (resource, None) in self.server.pages:
             cursor = parse_qs(parts.query, keep_blank_values=True).get('cursor', [None])[0]
             page = self.server.pages.get((resource, cursor))
@@ -116,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
             row['spec'] = data
         self.reply(200, row, f'"{row["id"]}:{row["revision"]}"')
 
-    do_GET = do_PUT = do_DELETE = dispatch
+    do_GET = do_PUT = do_DELETE = do_POST = dispatch
 
 
 def server(port, quiet=False):
@@ -124,6 +129,8 @@ def server(port, quiet=False):
     app = HTTPServer(('127.0.0.1', port), Handler)
     app.quiet = quiet
     app.pages = discovery_pages()
+    app.rigs = Rigs()
+    app.other_rigs = Rigs()
     app.other_workspace = dict(id='ws-456', slug='other')
     app.other_rows = {}
     app.other_skill_requests = 0

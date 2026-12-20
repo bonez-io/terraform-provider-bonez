@@ -47,6 +47,11 @@ def check_provider(app, env):
             changes = json.loads(tf('show', '-json', 'change.tfplan'))['resource_changes']
             return next(c['change'] for c in changes if c['address'] == ADDRESS)
 
+        rig = work / 'rig'
+        rig.mkdir()
+        shutil.copy(ROOT / 'examples/rig/main.tf', rig)
+        check_rig(app, rig, partial(tf, cwd=rig))
+
         discovery = work / 'discovery'
         discovery.mkdir()
         shutil.copy(ROOT / 'examples/discovery/main.tf', discovery)
@@ -142,6 +147,80 @@ def check_provider(app, env):
         tf('destroy', '-auto-approve')
         assert 'renamed' not in app.rows and not tf('state', 'list').strip()
         print('ok: stale delete, identity guard, create conflict, reimport, missing resource, rename and destroy')
+
+
+def check_rig(app, module, tf):
+    rigs = app.rigs
+    key = 'review-rig'
+    address = 'bonez_rig.review'
+    main = module / 'main.tf'
+    original = main.read_text()
+
+    def state():
+        return json.loads(tf('show', '-json'))['values']['root_module']['resources'][0]['values']
+
+    def plan(*options):
+        tf('plan', '-detailed-exitcode', '-out=rig.tfplan', *options, code=2)
+        return json.loads(tf('show', '-json', 'rig.tfplan'))['resource_changes'][0]['change']
+
+    tf('init')
+    tf('validate')
+    main.write_text(original.replace('fixture/primary', 'invalid/route'))
+    tf('plan', code=1, error='HTTP 422')
+    main.write_text(original)
+    create = plan()
+    assert create['after']['workspace_id'] == 'ws-123' and create['actions'] == ['create']
+    assert rigs.requests == ['POST', 'POST'] and key not in rigs.rows
+    tf('apply', 'rig.tfplan')
+    first = state()
+    assert first['rig_id'] == key and first['ready'] and first['blocked_models'] == []
+    tf('plan', '-detailed-exitcode')
+    tf('plan', token='fixture-other', code=1, error='Bonez workspace changed')
+    main.write_text(original.replace('fixture/primary', 'fixture/secondary'))
+    assert plan()['actions'] == ['update']
+    tf('apply', 'rig.tfplan', token='fixture-other', code=1, error='Bonez workspace changed')
+    assert not app.other_rigs.requests and state() == first
+    plan()
+    rigs.config_version += 1  # unrelated Settings edit expires the planned ETag
+    puts = rigs.requests.count('PUT')
+    tf('apply', 'rig.tfplan', code=1, error='HTTP 409')
+    assert rigs.requests.count('PUT') == puts + 1 and state() == first
+    assert rigs.rows[key]['spec']['main']['model'] == 'fixture/primary'
+    tf('apply', '-auto-approve')
+    updated = state()
+    assert updated['etag'] != first['etag'] and rigs.rows[key]['spec']['main']['model'] == 'fixture/secondary'
+    print('ok: rig validation, create, empty plan, workspace binding, stale plan and update')
+
+    tf('state', 'rm', address)
+    tf('import', address, 'default', code=1, error='Read-only Bonez rig')
+    tf('apply', '-auto-approve', code=1, error='HTTP 409')
+    tf('import', address, key)
+    assert state()['etag'] == updated['etag'] and state()['workspace_id'] == 'ws-123'
+    tf('plan', '-detailed-exitcode')  # import includes expanded defaults and different JSON ordering
+    rigs.rows[key]['spec']['name'] = 'Changed outside Terraform'
+    rigs.config_version += 1
+    change = plan()
+    assert change['actions'] == ['update']
+    assert json.loads(change['before']['spec_json'])['name'] == 'Changed outside Terraform'
+    tf('apply', 'rig.tfplan')
+    assert rigs.rows[key]['spec']['name'] == 'Review'
+    tf('plan', '-detailed-exitcode')
+    prior = state()
+    app.gateway_404 = 'GET'
+    tf('apply', '-refresh-only', '-auto-approve', code=1, error='HTTP 404')
+    app.gateway_404 = None
+    assert state() == prior
+    plan('-destroy')
+    rigs.config_version += 1
+    tf('apply', 'rig.tfplan', code=1, error='HTTP 409')
+    assert state() == prior and rigs.requests.count('DELETE') == 1
+    rigs.referenced.add(key)
+    tf('destroy', '-auto-approve', code=1, error='existing references')
+    assert state()['rig_id'] == key and key in rigs.rows and rigs.requests.count('DELETE') == 2
+    rigs.referenced.clear()
+    tf('destroy', '-auto-approve')
+    assert key not in rigs.rows and not tf('state', 'list').strip()
+    print('ok: rig import, built-in protection, drift, gateway 404, stale and referenced deletes, destroy')
 
 
 def check_workspace_binding(app, tf, plan, state, body, prior):

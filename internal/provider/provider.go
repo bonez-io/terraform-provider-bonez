@@ -58,7 +58,10 @@ func (*bonezProvider) Configure(ctx context.Context, req provider.ConfigureReque
 }
 
 func (*bonezProvider) Resources(context.Context) []func() resource.Resource {
-	return []func() resource.Resource{func() resource.Resource { return &skillResource{} }}
+	return []func() resource.Resource{
+		func() resource.Resource { return &skillResource{} },
+		func() resource.Resource { return &rigResource{} },
+	}
 }
 
 func (*bonezProvider) DataSources(context.Context) []func() datasource.DataSource {

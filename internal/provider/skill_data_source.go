@@ -48,7 +48,7 @@ func (d *skillDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundSkills(ctx, d.client, &resp.Diagnostics)
+	skills := boundWorkspace(ctx, d.client, &resp.Diagnostics)
 	if skills == nil {
 		return
 	}

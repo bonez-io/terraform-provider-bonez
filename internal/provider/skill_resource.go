@@ -13,14 +13,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
-	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 var _ resource.ResourceWithConfigure = &skillResource{}
 var _ resource.ResourceWithImportState = &skillResource{}
 var _ resource.ResourceWithModifyPlan = &skillResource{}
 
-type skillResource struct{ client *client.Client }
+type skillResource struct{ workspaceResource }
 
 func (*skillResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_skill"
@@ -42,47 +41,12 @@ func (*skillResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 	}}
 }
 
-func (r *skillResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-	c, ok := req.ProviderData.(*client.Client)
-	if !ok {
-		resp.Diagnostics.AddError("Invalid provider data", "Expected a Bonez client.")
-		return
-	}
-	r.client = c
-}
-
-func (r *skillResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	// Pin even creates, which have no prior state to check when applying a saved plan.
-	var expected []types.String
-	if !req.State.Raw.IsNull() {
-		var prior types.String
-		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("workspace_id"), &prior)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		expected = append(expected, prior)
-	}
-	skills := boundSkills(ctx, r.client, &resp.Diagnostics, expected...)
-	if skills == nil || req.Plan.Raw.IsNull() {
-		return
-	}
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("workspace_id"), skills.WorkspaceID)...)
-}
-
 func (r *skillResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if !nameRule.valid(req.ID) {
 		resp.Diagnostics.AddError("Import by skill name", nameRule.description)
 		return
 	}
-	skills := boundSkills(ctx, r.client, &resp.Diagnostics)
-	if skills == nil {
-		return
-	}
-	resource.ImportStatePassthroughID(ctx, path.Root("name"), req, resp)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("workspace_id"), skills.WorkspaceID)...)
+	r.importBinding(ctx, path.Root("name"), req, resp)
 }
 
 // Name is the lookup key, not the identity. Only create and import start without an ID.
@@ -104,7 +68,7 @@ func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundSkills(ctx, r.client, &resp.Diagnostics, plan.WorkspaceID)
+	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, plan.WorkspaceID)
 	if skills == nil {
 		return
 	}
@@ -122,7 +86,7 @@ func (r *skillResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundSkills(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
+	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
 	if skills == nil {
 		return
 	}
@@ -145,7 +109,7 @@ func (r *skillResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundSkills(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID, plan.WorkspaceID)
+	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID, plan.WorkspaceID)
 	if skills == nil {
 		return
 	}
@@ -164,7 +128,7 @@ func (r *skillResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundSkills(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
+	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
 	if skills == nil {
 		return
 	}
