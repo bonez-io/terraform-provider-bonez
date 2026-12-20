@@ -1,13 +1,39 @@
-"""Disposable localhost-only fixture for the published skill HTTP contract. No vendor dependencies."""
+"""Disposable localhost-only fixture for workspace discovery and skills."""
 
 import json
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 
+def discovery_pages():
+    # Opaque cursors exercise URL encoding. Targets deliberately follow nonmatches.
+    return {
+        ('workspace', None): dict(id='ws-123', slug='example'),
+        ('agents', None): dict(items=[dict(handle='assistant', display_name='reviewer', version=1)],
+                               next_cursor='agent+2&more=true'),
+        ('agents', 'agent+2&more=true'): dict(items=[dict(handle='reviewer', display_name='Reviewer', version=3)],
+                                              next_cursor=None),
+        ('loops', None): dict(items=[dict(name='demo-draft', state='draft', revision=None)], next_cursor='loop#2'),
+        ('loops', 'loop#2'): dict(items=[dict(name='demo-review', state='active', revision=4)], next_cursor=None),
+        ('rigs', None): dict(items=[dict(id='custom', name='Custom', builtin=False, ready=False),
+                                    dict(id='default', name='Standard', builtin=True, ready=True)]),
+        ('environments', None): dict(items=[dict(name='ci', state='building', enabled=True, shared=True),
+                                            dict(name='dev', state='ready', enabled=True, shared=False)]),
+        ('runners', None): dict(items=[dict(id='runner0', name='Old', tag='build', status='removed'),
+                                       dict(id='runner1', name='Runner', tag='build', status='online')]),
+        ('plugins', None): dict(items=[dict(name='preview', active=False, version_count=1),
+                                       dict(name='review', active=True, version_count=2)]),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, *args):
+        if not self.server.quiet:
+            super().log_request(*args)
+
     def reply(self, status, value=None, tag=None):
         raw = json.dumps(value).encode() if value is not None else b''
         self.send_response(status)
@@ -23,6 +49,14 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get('Authorization')
         if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader'):
             return self.reply(401, {'code': 'unauthenticated'})
+        parts = urlsplit(self.path)
+        resource = parts.path.removeprefix('/api/v1alpha1/')
+        if self.command == 'GET' and (resource, None) in self.server.pages:
+            cursor = parse_qs(parts.query, keep_blank_values=True).get('cursor', [None])[0]
+            page = self.server.pages.get((resource, cursor))
+            if page is None:
+                return self.reply(422, {'code': 'invalid_cursor'})
+            return self.reply(200, page)
         path = re.fullmatch('/api/v1alpha1/skills/([a-z0-9][a-z0-9_-]{0,63})', self.path)
         if not path:
             return self.reply(404, {'code': 'unknown_path'})
@@ -75,9 +109,11 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_PUT = do_DELETE = dispatch
 
 
-def server(port):
+def server(port, quiet=False):
     # Serial requests: precondition check and mutation are atomic for this fixture.
     app = HTTPServer(('127.0.0.1', port), Handler)
+    app.quiet = quiet
+    app.pages = discovery_pages()
     app.rows = {'from-repo': dict(name='from-repo', id='fixture-id', revision=1, read_only=True,
                                   spec=dict(description='Repository example', body='Edit in Git.'))}
     return app

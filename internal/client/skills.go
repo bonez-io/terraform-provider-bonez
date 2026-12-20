@@ -85,7 +85,6 @@ func (c *Client) call(ctx context.Context, method, name string, spec *Spec, etag
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
 	if spec != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -97,25 +96,31 @@ func (c *Client) call(ctx context.Context, method, name string, spec *Spec, etag
 		}
 		req.Header.Set("If-Match", etag)
 	}
-	res, err := c.http.Do(req)
-	if err != nil {
-		return out, err
-	}
-	defer res.Body.Close()
-	if method == "DELETE" && res.StatusCode == 204 {
-		return out, nil
-	}
-	if res.StatusCode != 200 || method == "DELETE" {
-		problem := &APIError{Status: res.StatusCode}
-		_ = json.NewDecoder(res.Body).Decode(problem)
-		return out, problem
-	}
-	if err = json.NewDecoder(res.Body).Decode(&out); err != nil {
+	etag, err = c.do(req, &out)
+	if err != nil || method == "DELETE" {
 		return Skill{}, err
 	}
-	out.ETag = res.Header.Get("ETag")
+	out.ETag = etag
 	if out.Name != name || out.ETag == "" || out.ID == "" || out.Revision < 1 {
 		return Skill{}, fmt.Errorf("invalid skill response")
 	}
 	return out, nil
+}
+
+func (c *Client) do(req *http.Request, out any) (string, error) {
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if req.Method == http.MethodDelete && res.StatusCode == http.StatusNoContent {
+		return "", nil
+	}
+	if res.StatusCode != http.StatusOK || req.Method == http.MethodDelete {
+		problem := &APIError{Status: res.StatusCode}
+		_ = json.NewDecoder(res.Body).Decode(problem)
+		return "", problem
+	}
+	return res.Header.Get("ETag"), json.NewDecoder(res.Body).Decode(out)
 }

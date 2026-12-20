@@ -1,6 +1,7 @@
 """Exercise the built plugin via Terraform CLI, never a registry or a live workspace."""
 
 import json
+from functools import partial
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,8 +30,8 @@ def check_provider(app, env):
         cli_env = {k: v for k, v in env.items() if not k.startswith('TF_')}
         cli_env.update(TF_CLI_CONFIG_FILE=str(config), TF_INPUT='0', CHECKPOINT_DISABLE='1')
 
-        def tf(*args, code=0, token='fixture-admin', error=None):
-            result = subprocess.run(['terraform', *args], cwd=module, env=dict(cli_env, BONEZ_TOKEN=token),
+        def tf(*args, code=0, token='fixture-admin', error=None, cwd=module):
+            result = subprocess.run(['terraform', *args], cwd=cwd, env=dict(cli_env, BONEZ_TOKEN=token),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
             if result.returncode != code or (error and error not in result.stdout):
                 raise AssertionError(f'terraform {args}: exit {result.returncode}\n{result.stdout}')
@@ -45,6 +46,11 @@ def check_provider(app, env):
             tf('plan', '-detailed-exitcode', '-out=change.tfplan', *options, code=2)
             changes = json.loads(tf('show', '-json', 'change.tfplan'))['resource_changes']
             return next(c['change'] for c in changes if c['address'] == ADDRESS)
+
+        discovery = work / 'discovery'
+        discovery.mkdir()
+        shutil.copy(ROOT / 'examples/discovery/main.tf', discovery)
+        check_discovery(app, discovery, partial(tf, cwd=discovery, token='fixture-reader'))
 
         tf('init')
         tf('validate')
@@ -131,3 +137,42 @@ def check_provider(app, env):
         tf('destroy', '-auto-approve')
         assert 'renamed' not in app.rows and not tf('state', 'list').strip()
         print('ok: stale delete, identity guard, create conflict, reimport, missing resource, rename and destroy')
+
+
+def check_discovery(app, module, tf):
+    tf('init')
+    tf('validate')
+    tf('plan', '-out=baseline.tfplan')
+    plan = json.loads(tf('show', '-json', 'baseline.tfplan'))
+    assert not plan.get('resource_changes')
+    assert plan['planned_values']['outputs']['baseline']['value'] == {
+        'workspace': dict(id='ws-123', slug='example'),
+        'agent': dict(handle='reviewer', display_name='Reviewer', version=3),
+        'loop': dict(name='demo-review', state='active', revision=4),
+        'rig': dict(id='default', name='Standard', builtin=True, ready=True),
+        'env': dict(name='dev', state='ready', enabled=True, shared=False),
+        'runner': dict(id='runner1', name='Runner', tag='build', status='online'),
+        'plugin': dict(name='review', active=True, version_count=2),
+    }
+    tf('apply', 'baseline.tfplan')
+    tf('plan', '-detailed-exitcode')
+    print('ok: reader-only workspace, paginated agent and loop, rig, environment, runner and plugin')
+
+    (module / 'draft.tf').write_text('data "bonez_loop" "draft" { name = "demo-draft" }')
+    tf('apply', '-auto-approve')
+    resources = json.loads(tf('show', '-json'))['values']['root_module']['resources']
+    assert next(r for r in resources if r['address'] == 'data.bonez_loop.draft')['values']['revision'] is None
+    tf('plan', token='invalid', code=1, error='HTTP 401')
+    plugin = app.pages['plugins', None]['items'][1]
+    plugin['name'] = 'Review'
+    tf('plan', code=1, error='No visible match')
+    plugin['name'] = 'review'
+    agents = app.pages['agents', None]
+    agents['items'].append(dict(handle='reviewer', display_name='Duplicate', version=1))
+    tf('plan', code=1, error='Multiple visible matches')
+    agents['items'].pop()
+    last = app.pages['agents', agents['next_cursor']]
+    last['next_cursor'] = agents['next_cursor']
+    tf('plan', code=1, error='repeated cursor')
+    last['next_cursor'] = None
+    print('ok: unpublished revision, denied reads, exact matching, cross-page ambiguity and cursor loop')

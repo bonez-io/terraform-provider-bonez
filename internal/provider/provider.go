@@ -62,5 +62,5 @@ func (*bonezProvider) Resources(context.Context) []func() resource.Resource {
 }
 
 func (*bonezProvider) DataSources(context.Context) []func() datasource.DataSource {
-	return []func() datasource.DataSource{func() datasource.DataSource { return &skillDataSource{} }}
+	return append(discoverySources(), func() datasource.DataSource { return &skillDataSource{} })
 }

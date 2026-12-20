@@ -8,7 +8,7 @@ import threading
 from server import server
 from terraform import check_provider
 
-with server(0) as app:
+with server(0, quiet=True) as app:
     worker = threading.Thread(target=app.serve_forever, daemon=True)
     worker.start()
     try:
