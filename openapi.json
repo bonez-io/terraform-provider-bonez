@@ -652,6 +652,39 @@
             ],
             "title": "Build Id"
           },
+          "check_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Id"
+          },
+          "check_runner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Runner Id"
+          },
+          "checked_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked Sha"
+          },
           "exit_code": {
             "anyOf": [
               {
@@ -6633,7 +6666,7 @@
   },
   "info": {
     "title": "Bonez workspace API",
-    "version": "0.1.0-alpha.2"
+    "version": "0.1.0-alpha.3"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -8416,7 +8449,7 @@
         "x-bonez-domain": "C"
       },
       "get": {
-        "description": "Poll the latest preparation. A buildless workspace is ready with no build and no test run.",
+        "description": "Poll the latest preparation. A buildless workspace is ready independently of its optional runner check.",
         "operationId": "getEnvironment",
         "parameters": [
           {
@@ -8666,7 +8699,7 @@
     },
     "/api/v1alpha1/environments/{name}/prepare": {
       "post": {
-        "description": "Repeat a single-repository recipe and its saved test. Poll getEnvironment and compare build_id.",
+        "description": "Prepare a recipe. For a buildless Git SHA, pass runner_tag and expected_spec_hash together to run its check.",
         "operationId": "prepareEnvironment",
         "parameters": [
           {
@@ -8676,6 +8709,41 @@
             "schema": {
               "title": "Name",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "runner_tag",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Runner Tag"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_spec_hash",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Spec Hash"
             }
           }
         ],
