@@ -56,21 +56,35 @@ func New(origin, token string) (*Client, error) {
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-func (c *Client) Get(ctx context.Context, name string) (Skill, error) {
+// Skills binds requests to the authenticated workspace without mutating the shared client.
+type Skills struct {
+	client      *Client
+	WorkspaceID string
+}
+
+func (c *Client) Skills(ctx context.Context) (*Skills, error) {
+	w, err := c.Workspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Skills{client: c, WorkspaceID: w.ID}, nil
+}
+
+func (c *Skills) Get(ctx context.Context, name string) (Skill, error) {
 	return c.call(ctx, "GET", name, nil, "", false)
 }
-func (c *Client) Create(ctx context.Context, name string, spec Spec) (Skill, error) {
+func (c *Skills) Create(ctx context.Context, name string, spec Spec) (Skill, error) {
 	return c.call(ctx, "PUT", name, &spec, "", true)
 }
-func (c *Client) Update(ctx context.Context, name, etag string, spec Spec) (Skill, error) {
+func (c *Skills) Update(ctx context.Context, name, etag string, spec Spec) (Skill, error) {
 	return c.call(ctx, "PUT", name, &spec, etag, false)
 }
-func (c *Client) Delete(ctx context.Context, name, etag string) error {
+func (c *Skills) Delete(ctx context.Context, name, etag string) error {
 	_, err := c.call(ctx, "DELETE", name, nil, etag, false)
 	return err
 }
 
-func (c *Client) call(ctx context.Context, method, name string, spec *Spec, etag string, create bool) (Skill, error) {
+func (c *Skills) call(ctx context.Context, method, name string, spec *Spec, etag string, create bool) (Skill, error) {
 	var out Skill
 	if !validName.MatchString(name) {
 		return out, fmt.Errorf("invalid skill name")
@@ -81,10 +95,11 @@ func (c *Client) call(ctx context.Context, method, name string, spec *Spec, etag
 			return out, err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.origin+"/api/v1alpha1/skills/"+name, &body)
+	req, err := http.NewRequestWithContext(ctx, method, c.client.origin+"/api/v1alpha1/skills/"+name, &body)
 	if err != nil {
 		return out, err
 	}
+	req.Header.Set("X-Bonez-Expected-Org", c.WorkspaceID)
 	if spec != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -96,7 +111,7 @@ func (c *Client) call(ctx context.Context, method, name string, spec *Spec, etag
 		}
 		req.Header.Set("If-Match", etag)
 	}
-	etag, err = c.do(req, &out)
+	etag, err = c.client.do(req, &out)
 	if err != nil || method == "DELETE" {
 		return Skill{}, err
 	}
@@ -119,7 +134,9 @@ func (c *Client) do(req *http.Request, out any) (string, error) {
 	}
 	if res.StatusCode != http.StatusOK || req.Method == http.MethodDelete {
 		problem := &APIError{Status: res.StatusCode}
-		_ = json.NewDecoder(res.Body).Decode(problem)
+		if err := json.NewDecoder(res.Body).Decode(problem); err != nil {
+			return "", &APIError{Status: res.StatusCode}
+		}
 		return "", problem
 	}
 	return res.Header.Get("ETag"), json.NewDecoder(res.Body).Decode(out)

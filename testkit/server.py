@@ -47,10 +47,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self):
         auth = self.headers.get('Authorization')
-        if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader'):
+        if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader', 'Bearer fixture-other'):
             return self.reply(401, {'code': 'unauthenticated'})
+        other = auth == 'Bearer fixture-other'
+        workspace = self.server.other_workspace if other else self.server.pages['workspace', None]
         parts = urlsplit(self.path)
         resource = parts.path.removeprefix('/api/v1alpha1/')
+        if self.command == 'GET' and resource == 'workspace':
+            return self.reply(200, workspace)
         if self.command == 'GET' and (resource, None) in self.server.pages:
             cursor = parse_qs(parts.query, keep_blank_values=True).get('cursor', [None])[0]
             page = self.server.pages.get((resource, cursor))
@@ -60,13 +64,19 @@ class Handler(BaseHTTPRequestHandler):
         path = re.fullmatch('/api/v1alpha1/skills/([a-z0-9][a-z0-9_-]{0,63})', self.path)
         if not path:
             return self.reply(404, {'code': 'unknown_path'})
+        if other:
+            self.server.other_skill_requests += 1
+        if self.headers.get('X-Bonez-Expected-Org') != workspace['id']:
+            return self.reply(412, {'code': 'workspace_mismatch'})
+        if self.server.gateway_404 == self.command:
+            return self.reply(404, {'code': 'unknown_path'})
         name = path[1]
-        rows = self.server.rows
+        rows = self.server.other_rows if other else self.server.rows
         row = rows.get(name)
         tag = f'"{row["id"]}:{row["revision"]}"' if row else None
         if self.command == 'GET':
             return self.reply(200, row, tag) if row else self.reply(404, {'code': 'skill_not_found'})
-        if auth != 'Bearer fixture-admin':
+        if auth == 'Bearer fixture-reader':
             return self.reply(403, {'code': 'forbidden'})
         match = self.headers.get('If-Match')
         create = self.headers.get('If-None-Match')
@@ -114,6 +124,10 @@ def server(port, quiet=False):
     app = HTTPServer(('127.0.0.1', port), Handler)
     app.quiet = quiet
     app.pages = discovery_pages()
+    app.other_workspace = dict(id='ws-456', slug='other')
+    app.other_rows = {}
+    app.other_skill_requests = 0
+    app.gateway_404 = None
     app.rows = {'from-repo': dict(name='from-repo', id='fixture-id', revision=1, read_only=True,
                                   spec=dict(description='Repository example', body='Edit in Git.'))}
     return app

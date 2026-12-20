@@ -13,11 +13,15 @@ func TestSkillLifecycle(t *testing.T) {
 	if os.Getenv("BONEZ_TEST") != "1" {
 		t.Skip("set BONEZ_TEST=1 against a disposable workspace")
 	}
-	c, err := New(os.Getenv("BONEZ_URL"), os.Getenv("BONEZ_TOKEN"))
+	api, err := New(os.Getenv("BONEZ_URL"), os.Getenv("BONEZ_TOKEN"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	c, err := api.Skills(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	name := fmt.Sprintf("provider-test-%d", time.Now().UnixNano())
 	check := func(err error, status int) {
 		t.Helper()

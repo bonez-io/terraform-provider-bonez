@@ -54,11 +54,15 @@ def check_provider(app, env):
 
         tf('init')
         tf('validate')
+        assert plan()['after']['workspace_id'] == 'ws-123'
+        tf('apply', 'change.tfplan', token='fixture-other', code=1)
+        assert not app.other_rows and NAME not in app.rows and app.other_skill_requests == 0
         tf('apply', '-auto-approve')
         tf('plan', '-detailed-exitcode')
         saved = state()
         first = saved[ADDRESS]
         assert first == saved['data.bonez_skill.saved'] and first['revision'] == 1
+        assert first['workspace_id'] == 'ws-123'
 
         body = module / 'review.md'
         body.write_text('Review the rollout plan.')
@@ -83,6 +87,7 @@ def check_provider(app, env):
         tf('import', ADDRESS, 'from-repo', code=1, error='Read-only Bonez skill')
         tf('import', ADDRESS, NAME)
         assert state()[ADDRESS] == updated
+        check_workspace_binding(app, tf, plan, state, body, updated)
         tf('plan', '-detailed-exitcode')
         tf('plan', token='invalid', code=1, error='HTTP 401')
         tf('destroy', '-auto-approve', token='fixture-reader', code=1, error='HTTP 403')
@@ -137,6 +142,30 @@ def check_provider(app, env):
         tf('destroy', '-auto-approve')
         assert 'renamed' not in app.rows and not tf('state', 'list').strip()
         print('ok: stale delete, identity guard, create conflict, reimport, missing resource, rename and destroy')
+
+
+def check_workspace_binding(app, tf, plan, state, body, prior):
+    tf('plan', token='fixture-other', code=1, error='Bonez workspace changed')
+    assert state()[ADDRESS] == prior
+    body.write_text('Do not apply in another workspace.')
+    plan()
+    tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Bonez workspace changed')
+    assert state()[ADDRESS] == prior
+    body.write_text(prior['body'])
+    plan('-destroy')
+    tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Bonez workspace changed')
+    assert state()[ADDRESS] == prior and app.other_skill_requests == 0
+    assert not app.other_rows and app.rows[NAME]['spec']['body'] == prior['body']
+
+    app.gateway_404 = 'GET'
+    tf('apply', '-refresh-only', '-auto-approve', code=1, error='did not confirm skill absence')
+    assert state()[ADDRESS] == prior
+    app.gateway_404 = 'DELETE'
+    plan('-destroy')
+    tf('apply', 'change.tfplan', code=1, error='did not confirm skill absence')
+    assert state()[ADDRESS] == prior and NAME in app.rows
+    app.gateway_404 = None
+    print('ok: workspace-bound refresh and saved create/update/delete, gateway 404 preserves state')
 
 
 def check_discovery(app, module, tf):

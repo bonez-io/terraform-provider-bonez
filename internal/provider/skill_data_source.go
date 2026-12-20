@@ -19,13 +19,14 @@ func (*skillDataSource) Metadata(_ context.Context, req datasource.MetadataReque
 
 func (*skillDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"name":        schema.StringAttribute{Required: true, Validators: []validator.String{nameRule}},
-		"description": schema.StringAttribute{Computed: true},
-		"body":        schema.StringAttribute{Computed: true},
-		"id":          schema.StringAttribute{Computed: true},
-		"read_only":   schema.BoolAttribute{Computed: true},
-		"revision":    schema.Int64Attribute{Computed: true},
-		"etag":        schema.StringAttribute{Computed: true},
+		"name":         schema.StringAttribute{Required: true, Validators: []validator.String{nameRule}},
+		"description":  schema.StringAttribute{Computed: true},
+		"body":         schema.StringAttribute{Computed: true},
+		"id":           schema.StringAttribute{Computed: true},
+		"workspace_id": schema.StringAttribute{Computed: true},
+		"read_only":    schema.BoolAttribute{Computed: true},
+		"revision":     schema.Int64Attribute{Computed: true},
+		"etag":         schema.StringAttribute{Computed: true},
 	}}
 }
 
@@ -47,10 +48,14 @@ func (d *skillDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skill, err := d.client.Get(ctx, config.Name.ValueString())
+	skills := boundSkills(ctx, d.client, &resp.Diagnostics)
+	if skills == nil {
+		return
+	}
+	skill, err := skills.Get(ctx, config.Name.ValueString())
 	if err != nil {
 		skillError(&resp.Diagnostics, "look up", err)
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, skillState(skill))...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, skillState(skills.WorkspaceID, skill))...)
 }

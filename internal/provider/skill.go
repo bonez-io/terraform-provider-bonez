@@ -20,6 +20,7 @@ type skillModel struct {
 	Description types.String `tfsdk:"description"`
 	Body        types.String `tfsdk:"body"`
 	ID          types.String `tfsdk:"id"`
+	WorkspaceID types.String `tfsdk:"workspace_id"`
 	Revision    types.Int64  `tfsdk:"revision"`
 	ETag        types.String `tfsdk:"etag"`
 	ReadOnly    types.Bool   `tfsdk:"read_only"`
@@ -29,9 +30,10 @@ func (s skillModel) spec() client.Spec {
 	return client.Spec{Description: s.Description.ValueString(), Body: s.Body.ValueString()}
 }
 
-func skillState(s client.Skill) skillModel {
+func skillState(workspaceID string, s client.Skill) skillModel {
 	return skillModel{
-		Name: types.StringValue(s.Name), Description: types.StringValue(s.Spec.Description),
+		WorkspaceID: types.StringValue(workspaceID),
+		Name:        types.StringValue(s.Name), Description: types.StringValue(s.Spec.Description),
 		Body: types.StringValue(s.Spec.Body), ID: types.StringValue(s.ID),
 		Revision: types.Int64Value(s.Revision), ETag: types.StringValue(s.ETag), ReadOnly: types.BoolValue(s.ReadOnly),
 	}
@@ -63,9 +65,34 @@ func (r stringRule) ValidateString(_ context.Context, req validator.StringReques
 	}
 }
 
-func notFound(err error) bool {
+// Only a new plan, import or data lookup may start without a workspace binding.
+func boundSkills(ctx context.Context, c *client.Client, diags *diag.Diagnostics, expected ...types.String) *client.Skills {
+	skills, err := c.Skills(ctx)
+	if err != nil {
+		detail := "Check the workspace URL and token."
+		var problem *client.APIError
+		if errors.As(err, &problem) {
+			detail = fmt.Sprintf("Workspace API: HTTP %d. %s", problem.Status, detail)
+		}
+		diags.AddError("Cannot verify Bonez workspace", detail)
+		return nil
+	}
+	for _, id := range expected {
+		if id.ValueString() == "" {
+			diags.AddError("Missing Bonez workspace binding", "Verify the workspace and reimport the skill by name before making changes.")
+			return nil
+		}
+		if id.ValueString() != skills.WorkspaceID {
+			diags.AddError("Bonez workspace changed", "The credential selects a different workspace than the plan or state. Restore the original workspace credentials and make a fresh plan.")
+			return nil
+		}
+	}
+	return skills
+}
+
+func skillNotFound(err error) bool {
 	var problem *client.APIError
-	return errors.As(err, &problem) && problem.Status == http.StatusNotFound
+	return errors.As(err, &problem) && problem.Status == http.StatusNotFound && problem.Code == "skill_not_found"
 }
 
 func skillError(diags *diag.Diagnostics, operation string, err error) {
@@ -78,7 +105,11 @@ func skillError(diags *diag.Diagnostics, operation string, err error) {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			detail += "Check the workspace token and its permissions."
 		case http.StatusNotFound:
-			detail += "Skill not found."
+			if skillNotFound(err) {
+				detail += "Skill not found."
+			} else {
+				detail += "The gateway did not confirm skill absence. Check the API URL and routing."
+			}
 		case http.StatusConflict:
 			detail += "Check whether the skill is managed in a repository."
 		case http.StatusPreconditionFailed:
