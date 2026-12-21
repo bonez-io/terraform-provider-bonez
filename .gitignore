@@ -1,0 +1,7 @@
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfplan
+terraform-provider-bonez
+.env*
+__pycache__/

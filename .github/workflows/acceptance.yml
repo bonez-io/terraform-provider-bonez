@@ -1,0 +1,22 @@
+name: Offline acceptance
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.4
+          terraform_wrapper: false
+      - run: go mod download
+      - run: go vet ./...
+      - run: terraform fmt -check -recursive
+      - run: GOPROXY=off python3 testkit/check.py
