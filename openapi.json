@@ -6653,7 +6653,7 @@
     },
     "securitySchemes": {
       "bearer": {
-        "description": "Signed-in workspace session.",
+        "description": "Signed-in workspace session or a developer key with a listed x-bonez-key-scope.",
         "scheme": "bearer",
         "type": "http"
       },
@@ -6666,7 +6666,7 @@
   },
   "info": {
     "title": "Bonez workspace API",
-    "version": "0.1.0-alpha.4"
+    "version": "0.1.0-alpha.5"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6809,7 +6809,12 @@
           }
         },
         "summary": "List Agents",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       },
       "post": {
         "description": "Create a new handle owned by the caller. Reuse request_id only for the same creation.",
@@ -6927,7 +6932,10 @@
           }
         },
         "summary": "Create Agent",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/agents/{handle}": {
@@ -7068,7 +7076,10 @@
           }
         },
         "summary": "Get Agent",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       },
       "put": {
         "description": "Replace the exported fields as the agent's owner or an admin. A stale version conflicts.",
@@ -7200,7 +7211,10 @@
           }
         },
         "summary": "Update Agent",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/agents/{handle}/library": {
@@ -8214,7 +8228,12 @@
           }
         },
         "summary": "List Environments",
-        "x-bonez-domain": "C"
+        "x-bonez-domain": "C",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       },
       "post": {
         "description": "Define a repository recipe and queue its first preparation and test on build-capable workspaces.",
@@ -10376,7 +10395,12 @@
           }
         },
         "summary": "List Loops",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}": {
@@ -10500,7 +10524,10 @@
           }
         },
         "summary": "Get Loop",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/deployment": {
@@ -10637,7 +10664,10 @@
           }
         },
         "summary": "Bind Loop",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/draft": {
@@ -10771,7 +10801,10 @@
           }
         },
         "summary": "Save Loop Draft",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/retire": {
@@ -10905,7 +10938,10 @@
           }
         },
         "summary": "Retire Loop",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/revisions": {
@@ -11039,7 +11075,10 @@
           }
         },
         "summary": "Publish Loop",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/revisions/{revision}": {
@@ -11173,7 +11212,10 @@
           }
         },
         "summary": "Get Loop Revision",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/rollback": {
@@ -11307,7 +11349,10 @@
           }
         },
         "summary": "Rollback Loop",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/runs": {
@@ -11474,7 +11519,11 @@
           }
         },
         "summary": "Run Loop",
-        "x-bonez-domain": "G"
+        "x-bonez-domain": "G",
+        "x-bonez-key-scopes": [
+          "factory",
+          "run"
+        ]
       }
     },
     "/api/v1alpha1/loops/{name}/trials": {
@@ -11739,7 +11788,10 @@
           }
         },
         "summary": "Validate Loop",
-        "x-bonez-domain": "A"
+        "x-bonez-domain": "A",
+        "x-bonez-key-scopes": [
+          "factory"
+        ]
       }
     },
     "/api/v1alpha1/me/assistant-capabilities": {
@@ -13182,7 +13234,12 @@
           }
         },
         "summary": "List Plugins",
-        "x-bonez-domain": "B"
+        "x-bonez-domain": "B",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/rigs": {
@@ -13292,7 +13349,12 @@
           }
         },
         "summary": "List Rigs",
-        "x-bonez-domain": "D"
+        "x-bonez-domain": "D",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/rigs/{rig_id}": {
@@ -13471,7 +13533,11 @@
           }
         },
         "summary": "Delete Rig",
-        "x-bonez-domain": "D"
+        "x-bonez-domain": "D",
+        "x-bonez-key-scopes": [
+          "factory",
+          "terraform"
+        ]
       },
       "get": {
         "description": "Read a rig. Its ETag expires on any organization config write, including a Settings edit.",
@@ -13600,7 +13666,12 @@
           }
         },
         "summary": "Get Rig",
-        "x-bonez-domain": "D"
+        "x-bonez-domain": "D",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       },
       "put": {
         "description": "Admin: create with If-None-Match: * or replace using the exact If-Match ETag.",
@@ -13825,7 +13896,11 @@
           }
         },
         "summary": "Put Rig",
-        "x-bonez-domain": "D"
+        "x-bonez-domain": "D",
+        "x-bonez-key-scopes": [
+          "factory",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/rigs/{rig_id}/validate": {
@@ -13958,7 +14033,11 @@
           }
         },
         "summary": "Validate Rig",
-        "x-bonez-domain": "D"
+        "x-bonez-domain": "D",
+        "x-bonez-key-scopes": [
+          "factory",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/runner-selectors/{tag}": {
@@ -14189,7 +14268,12 @@
           }
         },
         "summary": "List Runners",
-        "x-bonez-domain": "C"
+        "x-bonez-domain": "C",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       },
       "post": {
         "description": "Register a machine with a runs_on tag. Request enrollment separately, outside managed state.",
@@ -14918,7 +15002,11 @@
           }
         },
         "summary": "Get Run",
-        "x-bonez-domain": "G"
+        "x-bonez-domain": "G",
+        "x-bonez-key-scopes": [
+          "factory",
+          "run"
+        ]
       }
     },
     "/api/v1alpha1/runs/{id}/cancel": {
@@ -16492,7 +16580,11 @@
           }
         },
         "summary": "Delete Skill",
-        "x-bonez-domain": "B"
+        "x-bonez-domain": "B",
+        "x-bonez-key-scopes": [
+          "factory",
+          "terraform"
+        ]
       },
       "get": {
         "description": "Read an organization skill, including repository-managed skills.",
@@ -16674,7 +16766,12 @@
           }
         },
         "summary": "Get Skill",
-        "x-bonez-domain": "B"
+        "x-bonez-domain": "B",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "terraform"
+        ]
       },
       "put": {
         "description": "Admin: create with If-None-Match: * or replace using the exact If-Match ETag.",
@@ -16898,7 +16995,11 @@
           }
         },
         "summary": "Put Skill",
-        "x-bonez-domain": "B"
+        "x-bonez-domain": "B",
+        "x-bonez-key-scopes": [
+          "factory",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/suggestions": {
@@ -18594,7 +18695,13 @@
           }
         },
         "summary": "Get Workspace",
-        "x-bonez-domain": "J"
+        "x-bonez-domain": "J",
+        "x-bonez-key-scopes": [
+          "factory",
+          "read",
+          "run",
+          "terraform"
+        ]
       }
     },
     "/api/v1alpha1/workspace/export": {
