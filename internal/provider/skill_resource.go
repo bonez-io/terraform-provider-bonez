@@ -29,7 +29,7 @@ func (*skillResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
 		"name": schema.StringAttribute{
 			Required: true, Validators: []validator.String{nameRule},
-			PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			PlanModifiers: []planmodifier.String{immutableKey{}},
 		},
 		"description":  schema.StringAttribute{Required: true, Validators: []validator.String{textRule(1000)}},
 		"body":         schema.StringAttribute{Required: true, Validators: []validator.String{textRule(50000)}},

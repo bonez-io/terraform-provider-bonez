@@ -14,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -41,7 +40,7 @@ func (*rigResource) Metadata(_ context.Context, req resource.MetadataRequest, re
 
 func (*rigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Description: "A workspace-owned model rig, imported by rig ID.", Attributes: map[string]schema.Attribute{
-		"rig_id":         schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
+		"rig_id":         schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{immutableKey{}}},
 		"spec_json":      schema.StringAttribute{Required: true, Description: "RigSpec object encoded with jsonencode()."},
 		"workspace_id":   schema.StringAttribute{Computed: true},
 		"etag":           schema.StringAttribute{Computed: true},

@@ -9,8 +9,28 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
+
+// Replacing a key normally destroys the old object before the conditional create.
+// Even a successful availability check at plan time cannot reserve the new key.
+type immutableKey struct{}
+
+func (immutableKey) Description(context.Context) string {
+	return "An existing identifier must stay known and unchanged. Create or import the new object at a separate resource address, switch references, then remove the old object in a later apply."
+}
+
+func (m immutableKey) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+
+func (m immutableKey) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	if req.PlanValue.IsUnknown() || !req.PlanValue.Equal(req.StateValue) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Cannot change Bonez identifier", m.Description(ctx))
+	}
+}
 
 type workspaceResource struct{ client *client.Client }
 

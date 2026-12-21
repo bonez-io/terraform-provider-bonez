@@ -1,13 +1,14 @@
 """Disposable localhost-only fixture for workspace discovery, skills and rigs."""
 
+import argparse
 import json
 import re
-import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from rigs import Rigs
+from rigs import Rigs, detail
 
 
 def discovery_pages():
@@ -140,7 +141,22 @@ def server(port, quiet=False):
     return app
 
 
+def seed_examples(app):
+    """Existing, writable objects matching the two unmodified import examples."""
+    body = (Path(__file__).resolve().parents[1] / 'examples/skill/review.md').read_text(encoding='utf-8')
+    app.rows['review-proposal'] = dict(name='review-proposal', id=uuid4().hex, revision=1, read_only=False,
+                                       spec=dict(description='Review an engineering proposal', body=body.strip()))
+    app.rigs.rows['review-rig'] = detail('review-rig', dict(
+        name='Review', main=dict(model='fixture/primary', fallback=['fixture/backup'])))
+
+
 if __name__ == '__main__':
-    with server(int(sys.argv[1]) if len(sys.argv) > 1 else 8787) as app:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('port', type=int, nargs='?', default=8787)
+    parser.add_argument('--seed', action='store_true', help='include the skill and rig for the import quickstart')
+    args = parser.parse_args()
+    with server(args.port) as app:
+        if args.seed:
+            seed_examples(app)
         print(f'Fixture only: http://127.0.0.1:{app.server_port}', flush=True)
         app.serve_forever()

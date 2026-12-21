@@ -1,24 +1,35 @@
 """Exercise the built plugin via Terraform CLI, never a registry or a live workspace."""
 
 import json
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+from server import seed_examples
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDRESS = 'bonez_skill.review'
 NAME = 'review-proposal'
 
 
+def copy_example(kind, module):
+    module.mkdir()
+    source = ROOT / 'examples' / kind
+    shutil.copy(source / 'main.tf', module)
+    if kind == 'skill':
+        shutil.copy(source / 'review.md', module)
+    return module
+
+
 def check_provider(app, env):
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
-        module = work / 'skill'
-        module.mkdir()
-        for file in ('main.tf', 'review.md'):
-            shutil.copy(ROOT / 'examples/skill' / file, module)
+        module = copy_example('skill', work / 'skill')
 
         # Install only the local binary. Isolate CLI flags, state, credentials and plugins.
         target = subprocess.check_output(['go', 'env', 'GOOS', 'GOARCH'], text=True).split()
@@ -47,14 +58,10 @@ def check_provider(app, env):
             changes = json.loads(tf('show', '-json', 'change.tfplan'))['resource_changes']
             return next(c['change'] for c in changes if c['address'] == ADDRESS)
 
-        rig = work / 'rig'
-        rig.mkdir()
-        shutil.copy(ROOT / 'examples/rig/main.tf', rig)
+        rig = copy_example('rig', work / 'rig')
         check_rig(app, rig, partial(tf, cwd=rig))
 
-        discovery = work / 'discovery'
-        discovery.mkdir()
-        shutil.copy(ROOT / 'examples/discovery/main.tf', discovery)
+        discovery = copy_example('discovery', work / 'discovery')
         check_discovery(app, discovery, partial(tf, cwd=discovery, token='fixture-reader'))
 
         tf('init')
@@ -80,7 +87,8 @@ def check_provider(app, env):
         assert updated['etag'] != first['etag'] and updated['body'] == body.read_text()
         print('ok: CLI create, lookup, empty plan and in-place update')
 
-        # Import into empty state. Omit the example output: CLI import only writes resources.
+        # Use just the resource for the fault-injection checks below. The quickstart
+        # exercises import with the original data source and output as well.
         main = module / 'main.tf'
         resource_config = main.read_text().split('data "bonez_skill"')[0]
         main.write_text(resource_config.replace(NAME, 'Invalid Name'))
@@ -140,13 +148,100 @@ def check_provider(app, env):
         del app.rows[NAME]
         assert plan()['actions'] == ['create']
         tf('apply', 'change.tfplan')
-        main.write_text(resource_config.replace(NAME, 'renamed'))
-        assert plan()['actions'] == ['delete', 'create']
-        tf('apply', 'change.tfplan')
-        assert NAME not in app.rows and 'renamed' in app.rows
         tf('destroy', '-auto-approve')
-        assert 'renamed' not in app.rows and not tf('state', 'list').strip()
-        print('ok: stale delete, identity guard, create conflict, reimport, missing resource, rename and destroy')
+        assert NAME not in app.rows and not tf('state', 'list').strip()
+        print('ok: stale delete, identity guard, create conflict, reimport, missing resource and destroy')
+
+        seed_examples(app)
+        for kind in ('skill', 'rig'):
+            module_copy = copy_example(kind, work / f'import-{kind}')
+            check_migration(app, partial(tf, cwd=module_copy), module_copy, mirror, kind)
+
+
+def check_migration(app, tf, module, mirror, kind):
+    if kind == 'skill':
+        key, occupied, rows = NAME, 'from-repo', app.rows
+    else:
+        key, occupied, rows = 'review-rig', 'custom', app.rigs.rows
+    address = f'bonez_{kind}.review'
+    tf('init', f'-plugin-dir={mirror}')
+    tf('import', address, key)
+    tf('plan', '-detailed-exitcode')
+    main = module / 'main.tf'
+    original = main.read_text()
+    before = deepcopy(rows)
+    prior = tf('show', '-json')
+    for replacement in [f'"{occupied}"', '"available"', 'terraform_data.pending.output']:
+        config = original.replace(f'"{key}"', replacement)
+        if replacement == 'terraform_data.pending.output':
+            config += '\nresource "terraform_data" "pending" { input = "available" }\n'
+        main.write_text(config)
+        tf('plan', code=1, error='Cannot change Bonez identifier')
+        assert rows == before and tf('show', '-json') == prior
+
+    # Stage a second address. Another writer can win the destination after plan.
+    resource = original[original.index('resource "'):].split('\ndata "')[0]
+    second = resource.replace('"review" {', '"next" {').replace(key, 'available')
+    main.write_text(original + '\n' + second)
+    tf('plan', '-out=stage.tfplan')
+    winner = deepcopy(rows[key])
+    winner['id'] = 'available'
+    if kind == 'skill':
+        winner['name'] = 'available'
+        winner['spec']['body'] = 'Written outside Terraform'
+    else:
+        winner['spec']['name'] = 'Written outside Terraform'
+        app.rigs.config_version += 1
+    rows['available'] = deepcopy(winner)
+    tf('apply', 'stage.tfplan', code=1, error='HTTP 412' if kind == 'skill' else 'HTTP 409')
+    assert rows == {**before, 'available': winner}
+    assert address in tf('state', 'list').splitlines()
+
+    # Simulate the other writer vacating the name, then complete two separate applies.
+    del rows['available']
+    if kind == 'rig':
+        app.rigs.config_version += 1
+    tf('apply', '-auto-approve')
+    assert rows[key] == before[key] and 'available' in rows
+    main.write_text(original.split('resource "')[0] + second)
+    tf('apply', '-auto-approve')
+    assert key not in rows and 'available' in rows
+    tf('plan', '-detailed-exitcode')
+    tf('destroy', '-auto-approve')
+    print(f'ok: {kind} seeded import, immutable identifier (occupied, free, unknown), raced create and staged migration')
+
+
+def check_rig_schema(app):
+    # Verify both endpoints, including direct writes that never went through plan.
+    main = dict(model='fixture/primary')
+    helper = dict(name='helper', model='fixture/secondary', use_when='Review')
+    bad_slots = [dict(timeout_seconds=0), dict(timeout_seconds=True), dict(timeout_seconds=3601),
+                 dict(typo=True), dict(effort='invalid'), dict(fallback=['bad/route'])]
+    invalid = [dict(main=main | extra) for extra in bad_slots]
+    invalid += [dict(name='x' * 81), dict(helpers=[helper | dict(name='Bad Name')]),
+                dict(helpers=[helper | dict(model='bad/route')]), dict(helpers=[helper] * 9),
+                dict(effort_rules=[dict(effort='auto', use_when='Review')])]
+    local = build_opener(ProxyHandler({}))
+    url = f'http://127.0.0.1:{app.server_port}/api/v1alpha1/rigs/schema-check'
+    headers = {'Authorization': 'Bearer fixture-admin', 'X-Bonez-Expected-Org': 'ws-123',
+               'Content-Type': 'application/json'}
+    baseline = dict(name='Review', main=main, helpers=[helper], effort_rules=[dict(effort='high', use_when='Review')])
+    version = app.rigs.config_version
+    with local.open(Request(url + '/validate', json.dumps(baseline).encode(), headers), timeout=5) as response:
+        assert response.status == 200
+    for patch in invalid:
+        data = json.dumps(baseline | patch).encode()
+        for method, endpoint in [('POST', url + '/validate'), ('PUT', url)]:
+            request = Request(endpoint, data, headers, method=method)
+            if method == 'PUT':
+                request.add_header('If-None-Match', '*')
+            try:
+                with local.open(request, timeout=5):
+                    raise AssertionError(f'{method} accepted {patch}')
+            except HTTPError as error:
+                assert error.code == 422, (patch, error.code)
+    assert 'schema-check' not in app.rigs.rows and app.rigs.config_version == version
+    print('ok: rig schema constraints and synthetic routes on validate and write')
 
 
 def check_rig(app, module, tf):
@@ -171,6 +266,7 @@ def check_rig(app, module, tf):
     create = plan()
     assert create['after']['workspace_id'] == 'ws-123' and create['actions'] == ['create']
     assert rigs.requests == ['POST', 'POST'] and key not in rigs.rows
+    check_rig_schema(app)
     tf('apply', 'rig.tfplan')
     first = state()
     assert first['rig_id'] == key and first['ready'] and first['blocked_models'] == []

@@ -2,6 +2,45 @@
 
 import json
 import re
+from pathlib import Path
+
+
+SCHEMAS = json.loads((Path(__file__).resolve().parents[1] / 'openapi.json').read_bytes())['components']['schemas']
+
+
+def matches(value, schema):
+    """Only the JSON Schema subset used by the pinned RigSpec and its nested types."""
+    if '$ref' in schema:
+        return matches(value, SCHEMAS[schema['$ref'].split('/')[-1]])
+    if 'anyOf' in schema:
+        return any(matches(value, choice) for choice in schema['anyOf'])
+    kind = schema['type']
+    if kind == 'null':
+        return value is None
+    if kind == 'object':
+        properties = schema['properties']
+        return (isinstance(value, dict) and value.keys() >= set(schema['required'])
+                and (schema.get('additionalProperties', True) or value.keys() <= properties.keys())
+                and all(matches(value[key], properties[key]) for key in value.keys() & properties.keys()))
+    if kind == 'array':
+        return (isinstance(value, list) and len(value) <= schema['maxItems']
+                and all(matches(item, schema['items']) for item in value))
+    if kind == 'integer':
+        return (type(value) in (int, float) and schema['minimum'] <= value <= schema['maximum']
+                and int(value) == value)
+    if kind == 'string':
+        return (isinstance(value, str) and schema.get('minLength', 0) <= len(value) <= schema.get('maxLength', len(value))
+                and ('enum' not in schema or value in schema['enum'])
+                and ('pattern' not in schema or re.fullmatch(schema['pattern'], value) is not None))
+    raise ValueError(f'Unsupported rig schema type: {kind}')
+
+
+def valid_spec(spec):
+    if not matches(spec, SCHEMAS['RigSpec']):
+        return False
+    return all(re.fullmatch(r'fixture/[^/\s]+', route)
+               for slot in [spec['main'], *spec.get('helpers', [])]
+               for route in [slot['model'], *slot.get('fallback', [])])
 
 
 def detail(rig_id, spec, builtin=False):
@@ -49,7 +88,7 @@ class Rigs:
         if method in ('POST', 'PUT'):
             try:
                 spec = json.loads(http.rfile.read(int(http.headers['Content-Length'])))
-                if not spec['name'] or not spec['main']['model'].startswith('fixture/'):
+                if not valid_spec(spec):
                     raise ValueError
                 proposed = detail(rig_id, spec)
             except (TypeError, KeyError, ValueError, AttributeError):
