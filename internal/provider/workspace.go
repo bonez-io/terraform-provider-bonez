@@ -46,16 +46,34 @@ func (r *workspaceResource) Configure(_ context.Context, req resource.ConfigureR
 	r.client = c
 }
 
+// workspaceError reports a failed workspace lookup.
+func workspaceError(diags *diag.Diagnostics, err error) {
+	if errors.Is(err, client.ErrWorkspaceMismatch) {
+		diags.AddError("Bonez workspace mismatch", "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID) in the provider configuration.")
+		return
+	}
+	detail := "Check base_url (or BONEZ_BASE_URL) and token (or BONEZ_TOKEN)."
+	var problem *client.APIError
+	if errors.As(err, &problem) {
+		detail = fmt.Sprintf("Workspace API: HTTP %d. %s", problem.Status, detail)
+	}
+	diags.AddError("Cannot verify Bonez workspace", detail)
+}
+
+// workspaceAttributeError is workspaceError with a mismatch attributed to p.
+func workspaceAttributeError(diags *diag.Diagnostics, err error, p path.Path) {
+	if errors.Is(err, client.ErrWorkspaceMismatch) {
+		diags.AddAttributeError(p, "Bonez workspace mismatch", "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID). Use a token for that workspace or correct the setting.")
+		return
+	}
+	workspaceError(diags, err)
+}
+
 // Only a new plan, import or data lookup may start without a workspace binding.
 func boundWorkspace(ctx context.Context, c *client.Client, diags *diag.Diagnostics, expected ...types.String) *client.BoundClient {
 	bound, err := c.BindWorkspace(ctx)
 	if err != nil {
-		detail := "Check base_url (or BONEZ_BASE_URL) and token (or BONEZ_TOKEN)."
-		var problem *client.APIError
-		if errors.As(err, &problem) {
-			detail = fmt.Sprintf("Workspace API: HTTP %d. %s", problem.Status, detail)
-		}
-		diags.AddError("Cannot verify Bonez workspace", detail)
+		workspaceError(diags, err)
 		return nil
 	}
 	for _, id := range expected {

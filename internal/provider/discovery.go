@@ -106,6 +106,8 @@ func (d *discoverySource[T]) Read(ctx context.Context, req datasource.ReadReques
 			detail = "Multiple visible matches. The " + d.key + " must be unique."
 		case errors.Is(err, client.ErrInvalidPage):
 			detail = "Invalid discovery page or repeated cursor."
+		case errors.Is(err, client.ErrWorkspaceMismatch):
+			detail = "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID) in the provider configuration."
 		case errors.As(err, &problem):
 			detail = fmt.Sprintf("Workspace API: HTTP %d. Check the workspace and token permissions.", problem.Status)
 		}
