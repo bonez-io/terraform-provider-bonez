@@ -13,7 +13,7 @@ func TestSkillLifecycle(t *testing.T) {
 	if os.Getenv("BONEZ_TEST") != "1" {
 		t.Skip("set BONEZ_TEST=1 against a disposable workspace")
 	}
-	api, err := New(os.Getenv("BONEZ_URL"), os.Getenv("BONEZ_TOKEN"))
+	api, err := New(os.Getenv("BONEZ_BASE_URL"), os.Getenv("BONEZ_TOKEN"))
 	if err != nil {
 		t.Fatal(err)
 	}

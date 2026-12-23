@@ -50,7 +50,7 @@ func (r *workspaceResource) Configure(_ context.Context, req resource.ConfigureR
 func boundWorkspace(ctx context.Context, c *client.Client, diags *diag.Diagnostics, expected ...types.String) *client.BoundClient {
 	bound, err := c.BindWorkspace(ctx)
 	if err != nil {
-		detail := "Check the workspace URL and token."
+		detail := "Check base_url (or BONEZ_BASE_URL) and token (or BONEZ_TOKEN)."
 		var problem *client.APIError
 		if errors.As(err, &problem) {
 			detail = fmt.Sprintf("Workspace API: HTTP %d. %s", problem.Status, detail)

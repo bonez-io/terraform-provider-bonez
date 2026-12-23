@@ -8,7 +8,7 @@ Create a branch with `git switch -c my-provider-change`. Run the tests below, ch
 
 ## Connect to a pilot workspace
 
-For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning. Return here in the same shell and build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
+For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning. Return here in the same shell and run `export BONEZ_BASE_URL="$BONEZ_URL"`: the API checkout uses `BONEZ_URL`, which this provider does not read. Then build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
 
 ## Run contributor tests
 
@@ -44,7 +44,7 @@ mkdir -p "$plugin" "$work/skill" "$work/rig"
 GOPROXY=off go build -o "$plugin/terraform-provider-bonez_v0.0.1" .
 cp examples/skill/main.tf examples/skill/review.md "$work/skill/"
 cp examples/rig/main.tf "$work/rig/"
-export BONEZ_URL=http://127.0.0.1:8787 BONEZ_TOKEN=fixture-admin CHECKPOINT_DISABLE=1
+export BONEZ_BASE_URL=http://127.0.0.1:8787 BONEZ_TOKEN=fixture-admin CHECKPOINT_DISABLE=1
 terraform -chdir="$work/skill" init -plugin-dir="$work/mirror"
 terraform -chdir="$work/skill" import bonez_skill.review review-proposal
 terraform -chdir="$work/skill" plan -detailed-exitcode
@@ -57,7 +57,17 @@ Both plans should say **No changes** (exit 0). `-plugin-dir` selects the local b
 
 ## Configure the provider
 
-`BONEZ_URL` is an API origin without a path. HTTPS is required outside loopback. `BONEZ_TOKEN` is a bearer token selecting one workspace. Provider arguments `url` and sensitive `token` override the environment. Prefer the environment: skill text and rig specifications are stored in Terraform state and explicit configuration can appear in saved plans. Use synthetic content for development.
+The provider resolves the API origin in this order:
+
+1. The `base_url` argument.
+2. `BONEZ_BASE_URL`.
+3. `https://gateway.bonez.io`.
+
+An empty or whitespace-only `BONEZ_BASE_URL`, `token` or `BONEZ_TOKEN` counts as unset. An empty `base_url` argument is an error; omit it or set it to `null` to use the next source. `BONEZ_BASE_URL` is an API origin without a path. HTTPS is required outside loopback. `BONEZ_TOKEN` is a bearer token selecting one workspace and is always required.
+
+`url` was renamed to `base_url`, and `BONEZ_URL` to `BONEZ_BASE_URL`. The old names are not read. If only `BONEZ_URL` is set, the provider returns an error instead of using the default gateway.
+
+Provider arguments `base_url` and sensitive `token` override the environment. Prefer the environment: skill text and rig specifications are stored in Terraform state and explicit configuration can appear in saved plans. Use synthetic content for development.
 
 Plans and imports pin the authenticated `/workspace` ID. Refresh and apply verify that binding, including saved create, update and destroy plans. Skill and managed rig requests send `X-Bonez-Expected-Org` with the verified ID. A token for another workspace fails the operation; restore credentials for the original workspace and re-plan.
 
