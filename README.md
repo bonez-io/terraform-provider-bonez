@@ -145,3 +145,7 @@ The guard compares keys at the same resource address. Removing the old block and
 - Keep Terraform schema, state and diagnostics in [internal/provider](internal/provider). Pass request contexts through to [internal/client](internal/client). Replace that temporary client with a **pinned public release** of the independent Go SDK when available.
 - Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying.
 - Add offline CLI coverage for new behavior. Keep live credentials and publishing out of contributor jobs. Hosted workspace verification and registry release are separate follow-ups.
+
+## License
+
+[Mozilla Public License 2.0](LICENSE). The license does not grant rights to the Bonez name or logo. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability.

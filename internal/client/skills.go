@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Bonez and contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package client speaks the workspace HTTP API; it requires no server implementation packages.
 package client
 

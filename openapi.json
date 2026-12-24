@@ -209,7 +209,7 @@
       },
       "AgentRigNamedV1": {
         "additionalProperties": false,
-        "description": "One org rig by id. Rigs (1SI-3993) owns resolving it.",
+        "description": "One org rig by id.",
         "properties": {
           "mode": {
             "const": "rig",
@@ -2881,7 +2881,7 @@
         "properties": {
           "effort": {
             "default": "auto",
-            "description": "The thinking level this model starts at (1SI-4035): `auto` is the model's catalog default, `none` asks it not to reason (1SI-4271). Clamped to the levels the model in use takes; fallbacks inherit it.",
+            "description": "The thinking level this model starts at: `auto` is the model's catalog default, `none` asks it not to reason. Clamped to the levels the model in use takes; fallbacks inherit it.",
             "enum": [
               "auto",
               "none",
@@ -2963,7 +2963,7 @@
         "properties": {
           "effort": {
             "default": "auto",
-            "description": "The thinking level this model starts at (1SI-4035): `auto` is the model's catalog default, `none` asks it not to reason (1SI-4271). Clamped to the levels the model in use takes; fallbacks inherit it.",
+            "description": "The thinking level this model starts at: `auto` is the model's catalog default, `none` asks it not to reason. Clamped to the levels the model in use takes; fallbacks inherit it.",
             "enum": [
               "auto",
               "none",
@@ -3801,7 +3801,7 @@
         "properties": {
           "effort": {
             "default": "auto",
-            "description": "The thinking level this model starts at (1SI-4035): `auto` is the model's catalog default, `none` asks it not to reason (1SI-4271). Clamped to the levels the model in use takes; fallbacks inherit it.",
+            "description": "The thinking level this model starts at: `auto` is the model's catalog default, `none` asks it not to reason. Clamped to the levels the model in use takes; fallbacks inherit it.",
             "enum": [
               "auto",
               "none",
