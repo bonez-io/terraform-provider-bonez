@@ -240,6 +240,9 @@ func rigNotFound(err error) bool {
 }
 
 func rigError(diags *diag.Diagnostics, operation string, err error) {
+	if authError(diags, err) {
+		return
+	}
 	detail := "No valid response received. Refresh and reconcile before retrying."
 	var problem *client.APIError
 	if errors.As(err, &problem) {
@@ -249,8 +252,10 @@ func rigError(diags *diag.Diagnostics, operation string, err error) {
 			detail += "Check rig ownership, existing references and concurrent settings changes. Make a fresh plan; do not force the write."
 		case http.StatusUnprocessableEntity:
 			detail += "Check the rig specification and workspace model routes."
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
 			detail += "Check the workspace token and permissions."
+		case http.StatusForbidden:
+			detail += "Check the workspace token and permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
 		default:
 			detail += "Refresh and reconcile before retrying."
 		}

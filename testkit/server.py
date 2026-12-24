@@ -4,14 +4,23 @@
 """Disposable localhost-only fixture for workspace discovery, skills and rigs."""
 
 import argparse
+import base64
 import json
 import re
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from rigs import Rigs, detail
+
+# Synthetic service accounts. Each pair exchanges for a live token that acts as the matching fixture bearer.
+PAIRS = {
+    'svc_11111111111111111111111111111111': ('secret-admin-fixture', 'fixture-admin'),
+    'svc_22222222222222222222222222222222': ('secret-reader-fixture', 'fixture-reader'),
+    'svc_33333333333333333333333333333333': ('secret-other-fixture', 'fixture-other'),
+}
 
 
 def discovery_pages():
@@ -39,6 +48,8 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(*args)
 
     def reply(self, status, value=None, tag=None):
+        if status == 401:
+            self.server.rejected += 1
         raw = json.dumps(value).encode() if value is not None else b''
         self.send_response(status)
         if tag:
@@ -49,8 +60,47 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def exchange(self):
+        app = self.server
+        app.exchanges += 1
+        body = self.rfile.read(min(int(self.headers.get('Content-Length', '0')), 4096))
+        if app.token_fault == 'malformed':
+            return self.reply(200, 'malformed')
+        if app.token_fault:
+            return self.reply(int(app.token_fault), {'code': 'unavailable'})
+        basic = self.headers.get('Authorization', '')
+        try:
+            client_id, secret = base64.b64decode(basic.removeprefix('Basic ')).decode().split(':', 1)
+        except ValueError:
+            client_id = secret = None
+        pair = PAIRS.get(client_id)
+        if pair is None or pair[0] != secret:
+            return self.reply(401, {'error': 'invalid_client', 'ref': uuid4().hex})
+        if parse_qs(body.decode(), keep_blank_values=True) != {'grant_type': ['client_credentials']}:
+            return self.reply(400, {'error': 'invalid_request', 'ref': uuid4().hex})
+        token = f'bws_{uuid4().hex}'
+        app.minted[token] = dict(bearer=PAIRS[client_id][1], expires=time.monotonic() + app.token_lifetime)
+        app.issued.append(token)
+        self.reply(200, dict(access_token=token, token_type='Bearer', expires_in=app.token_lifetime,
+                             scope='workspace.terraform'))
+
     def dispatch(self):
+        if urlsplit(self.path).path == '/api/v1alpha1/oauth/token' and self.command == 'POST':
+            return self.exchange()
         auth = self.headers.get('Authorization')
+        token = (auth or '').removeprefix('Bearer ')
+        if token.startswith('bws_'):
+            live = self.server.minted.get(token)
+            if live is None or live['expires'] < time.monotonic():
+                self.server.minted.pop(token, None)
+                return self.reply(401, {'code': 'unauthenticated'})
+            if self.command == self.server.reject_next:
+                # Read the body first so the rejected request leaves no unread bytes on the connection.
+                self.rfile.read(int(self.headers.get('Content-Length', '0')))
+                self.server.reject_next = None
+                del self.server.minted[token]
+                return self.reply(401, {'code': 'unauthenticated'})
+            auth = f"Bearer {live['bearer']}"
         if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader', 'Bearer fixture-other'):
             return self.reply(401, {'code': 'unauthenticated'})
         other = auth == 'Bearer fixture-other'
@@ -139,6 +189,13 @@ def server(port, quiet=False):
     app.other_rows = {}
     app.other_skill_requests = 0
     app.gateway_404 = None
+    app.exchanges = 0
+    app.rejected = 0
+    app.issued = []
+    app.minted = {}
+    app.token_lifetime = 3600
+    app.token_fault = None  # '503' or 'malformed' answers every token request
+    app.reject_next = None  # a method whose next client-credentials request gets 401 and revokes its token
     app.rows = {'from-repo': dict(name='from-repo', id='fixture-id', revision=1, read_only=True,
                                   spec=dict(description='Repository example', body='Edit in Git.'))}
     return app

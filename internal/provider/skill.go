@@ -74,14 +74,19 @@ func skillNotFound(err error) bool {
 }
 
 func skillError(diags *diag.Diagnostics, operation string, err error) {
+	if authError(diags, err) {
+		return
+	}
 	// Avoid echoing transport errors, payloads, or server-provided text.
 	detail := "No valid response received. The outcome may be unknown. Refresh and reconcile before retrying."
 	var problem *client.APIError
 	if errors.As(err, &problem) {
 		detail = fmt.Sprintf("Workspace API: HTTP %d. ", problem.Status)
 		switch problem.Status {
-		case http.StatusUnauthorized, http.StatusForbidden:
+		case http.StatusUnauthorized:
 			detail += "Check the workspace token and its permissions."
+		case http.StatusForbidden:
+			detail += "Check the workspace token and its permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
 		case http.StatusNotFound:
 			if skillNotFound(err) {
 				detail += "Skill not found."

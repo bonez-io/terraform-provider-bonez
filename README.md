@@ -21,7 +21,7 @@ terraform fmt -check -recursive
 go vet ./...
 ```
 
-`check.py` overrides both Bonez environment variables with fixture settings and clears `BONEZ_WORKSPACE_ID`. It runs the Go client tests, builds the plugin, and installs it through a temporary filesystem mirror. Terraform runs each example with separate local state. The fixture, mirror, plans and state disappear on exit. To run just the client tests: `python3 testkit/check.py go test -count=1 ./internal/client`.
+`check.py` overrides both Bonez environment variables with fixture settings, clears `BONEZ_WORKSPACE_ID`, and removes `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` from the inherited environment. Its client credential checks use their own synthetic service accounts. It runs the Go client tests, builds the plugin, and installs it through a temporary filesystem mirror. Terraform runs each example with separate local state. The fixture, mirror, plans and state disappear on exit. To run just the client tests: `python3 testkit/check.py go test -count=1 ./internal/client`.
 
 ## Try a local import from scratch
 
@@ -63,11 +63,11 @@ The provider resolves the API origin in this order:
 2. `BONEZ_BASE_URL`.
 3. `https://gateway.bonez.io`.
 
-An empty or whitespace-only `BONEZ_BASE_URL`, `token` or `BONEZ_TOKEN` counts as unset. An empty `base_url` argument is an error; omit it or set it to `null` to use the next source. `BONEZ_BASE_URL` is an API origin without a path. HTTPS is required outside loopback. `BONEZ_TOKEN` is a bearer token selecting one workspace and is always required.
+An empty or whitespace-only `BONEZ_BASE_URL`, `token` or `BONEZ_TOKEN` counts as unset. An empty `base_url` argument is an error; omit it or set it to `null` to use the next source. `BONEZ_BASE_URL` is an API origin without a path. HTTPS is required outside loopback. Authentication needs one source: a bearer token (`token` or `BONEZ_TOKEN`), or a service account pair (`client_id` with `client_secret`, or `BONEZ_CLIENT_ID` with `BONEZ_CLIENT_SECRET`).
 
 `url` was renamed to `base_url`, and `BONEZ_URL` to `BONEZ_BASE_URL`. The old names are not read. If only `BONEZ_URL` is set, the provider returns an error instead of using the default gateway.
 
-Provider arguments `base_url` and sensitive `token` override the environment. Prefer the environment: skill text and rig specifications are stored in Terraform state and explicit configuration can appear in saved plans. Use synthetic content for development.
+Provider arguments `base_url`, `token`, `client_id` and `client_secret` override the environment. Prefer the environment or ephemeral variables for `token` and `client_secret`, because explicit literals can appear in saved plans. Skill text and rig specifications are stored in Terraform state, so use synthetic content for development.
 
 Plans and imports pin the authenticated `/workspace` ID. Refresh and apply verify that binding, including saved create, update and destroy plans. Skill and managed rig requests send `X-Bonez-Expected-Org` with the verified ID. A token for another workspace fails the operation; restore credentials for the original workspace and re-plan.
 
@@ -79,9 +79,88 @@ provider "bonez" {
 }
 ```
 
-The token still chooses the workspace; this setting only checks it. If the token selects a different workspace, configuration fails with "Bonez workspace mismatch" before any resource request. When unset, the provider keeps token-only behaviour.
+The credentials still choose the workspace; this setting only checks it. If they select a different workspace, configuration fails with "Bonez workspace mismatch" before any resource request. When unset, the provider accepts whichever workspace the credentials select.
 
 `BONEZ_WORKSPACE_ID` applies to every `bonez` provider block that does not set its own `workspace_id`. With aliases for several workspaces, set the argument in each block.
+
+### Credential precedence
+
+The provider block beats the environment. Within one level, a token beats a client pair. A null argument is omitted. A blank environment variable or blank `token` counts as unset. A `client_id` or `client_secret` argument that is set but blank is an error, and it never falls through to the environment:
+
+- `token` or `BONEZ_TOKEN` sets a static bearer token. `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` are ignored.
+- `client_id` or `client_secret` in the block selects client credentials. A missing half comes from its own environment variable. A stale `BONEZ_TOKEN` is never used as a fallback.
+- With neither in the block, `BONEZ_TOKEN` selects a static token. Otherwise `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` select client credentials, and a missing half is an error.
+- Setting `token` together with `client_id` or `client_secret` in the block is an error. Setting no credentials at all is an error that names both options.
+
+A static token behaves as before. Client credentials exchange the pair at `POST /api/v1alpha1/oauth/token` (HTTP Basic, form body `grant_type=client_credentials`) for a bearer token that lasts about an hour. Configure always verifies the workspace when client credentials are used. Each new token is verified before it is published, against `workspace_id` when set and against the first token's workspace. The provider renews a token at `expires_in` minus the smaller of 5 minutes or 10%, measured from before the exchange was sent. Concurrent requests share one renewal.
+
+If a renewal fails before the token expires, the provider keeps using the unexpired token and tries again after at most 30 seconds (less for short lifetimes). It does not do this when the workspace changed, when a pinned `workspace_id` does not match, when the token route refuses the grant with 400 or 401, or when a request was rejected with 401. A workspace request that fails during renewal (other than a workspace mismatch or change), or a caller that gave up while waiting, is reported as "not accepted": the request was not sent or was rejected, so nothing was changed. Other failures keep their usual reporting.
+
+If a workspace request gets a 401 with client credentials, the provider renews once and sends the identical request again, including its body and precondition headers. A second 401 is an error, and the token route is never retried. Timeouts, transport errors, 403, 409, 412, 429 and 5xx responses are not retried.
+
+### Client credentials
+
+Put the pair in `terraform.tfvars` and declare the variables as ephemeral, so Terraform keeps them out of state and plans. Mark the secret sensitive too. Set `base_url` to the origin that issued the pair, so the secret is only ever sent there:
+
+```hcl
+terraform {
+  required_version = ">= 1.10" # ephemeral variables need Terraform 1.10 or later
+  required_providers {
+    bonez = { source = "bonez-io/bonez" }
+  }
+}
+
+variable "bonez_client_id" {
+  type      = string
+  ephemeral = true
+}
+
+variable "bonez_client_secret" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+provider "bonez" {
+  base_url      = "https://workspace.example"
+  client_id     = var.bonez_client_id
+  client_secret = var.bonez_client_secret
+
+  workspace_id = "your-workspace-id"
+}
+```
+
+Storage:
+
+- Keep `terraform.tfvars` in the module directory, Git-ignored. This repository ignores `*.tfvars` and `*.tfvars.json`; confirm with `git check-ignore -v terraform.tfvars`. Make it readable only by you: `chmod 600 terraform.tfvars`.
+- If the file lives elsewhere, pass it with `-var-file` at both plan and apply. A saved plan needs the same file at apply time, because ephemeral values are not stored in it. Avoid `-var`, which can expose values in shell history and process lists.
+- Never remove `ephemeral` to make an older Terraform work. That would write the secret to state and plans.
+- Remote runs (HCP Terraform or another remote backend) upload the working directory, including any `terraform.tfvars`. The example's variables have no defaults, so for remote runs remove the `client_id` and `client_secret` arguments from the provider block and remove both variables. Set `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` as sensitive environment variables in the remote workspace instead, and keep the file out of the uploaded directory.
+- The client secret does not expire, so treat it like a password: store it in a password manager, rotate it on a schedule, and revoke it when it is no longer needed.
+- The `workspace.read` grant is enough for data sources only. Writes need `workspace.terraform`.
+
+### Create and rotate the pair
+
+An administrator creates the pair with `auth.py client` from a [bonez-api](https://github.com/bonez-io/bonez-api#create-a-terraform-service-account) checkout, after `auth.py login`. Set `BONEZ_API_DIR` to that checkout. The commands need Linux or macOS. They write `bonez_client_id` and `bonez_client_secret` to a new file with mode 0600 and never show the secret:
+
+```sh
+python3 "$BONEZ_API_DIR/auth.py" client create terraform-ci --scope terraform --out terraform.tfvars
+```
+
+Run it in the module directory, and only where Git ignores the file. Use `--scope read` for an account that only needs data sources. `create` never overwrites a file and refuses a name that an active account already uses.
+
+Rotate in this order, and never skip a step:
+
+1. Add a second secret while the first still works, written to a new file. An account holds at most two secrets, so revoke one you no longer need first if it already has two.
+
+   ```sh
+   python3 "$BONEZ_API_DIR/auth.py" client rotate svc_ACCOUNT_ID --name terraform-ci --scope terraform --out new.tfvars
+   ```
+
+2. Point the module at the new file: replace `terraform.tfvars` with it, or pass `-var-file` at both plan and apply. Run a plan that succeeds.
+3. Revoke the old secret with the `client revoke` command that `rotate` printed. This also stops its live tokens, so no apply may be running on it.
+
+`client list` shows the account and secret IDs. Deleting `terraform.tfvars` or any other file revokes nothing. The pair keeps working until it is revoked.
 
 ## Discover a workspace in one plan (A/C/D/J)
 
@@ -118,7 +197,7 @@ Refresh reads the server definition. An external edit shows up as drift. Only HT
 
 ## Manage and import a rig
 
-[examples/rig/main.tf](examples/rig/main.tf) uses the `0.1.0-alpha.5` rig routes in the checked-in snapshot. The resource uses an immutable `rig_id` (1–63 lowercase letters or digits separated by single hyphens) and `spec_json` (a `RigSpec` encoded with `jsonencode`). Supply a display `name` and `main.model` in `vendor/model` form. The fixture checks the pinned `RigSpec` constraints and accepts synthetic `fixture/...` routes for the main model, helpers and fallbacks. Changing the display name updates the rig in place. Use the data source for built-ins.
+[examples/rig/main.tf](examples/rig/main.tf) uses the `0.1.0-alpha.6` rig routes in the checked-in snapshot. The resource uses an immutable `rig_id` (1–63 lowercase letters or digits separated by single hyphens) and `spec_json` (a `RigSpec` encoded with `jsonencode`). Supply a display `name` and `main.model` in `vendor/model` form. The fixture checks the pinned `RigSpec` constraints and accepts synthetic `fixture/...` routes for the main model, helpers and fallbacks. Changing the display name updates the rig in place. Use the data source for built-ins.
 
 ```sh
 terraform import bonez_rig.review review-rig
@@ -141,7 +220,7 @@ The guard compares keys at the same resource address. Removing the old block and
 
 ## Extend the alpha
 
-- Start with [the API contract](openapi.json) (`0.1.0-alpha.5`) and [the fixture](testkit/server.py). `fixture-admin` can write; `fixture-reader` can only read. `fixture-other` selects a second synthetic workspace to test credential changes. The fixture does not model production authentication or payload limits.
+- Start with [the API contract](openapi.json) (`0.1.0-alpha.6`) and [the fixture](testkit/server.py). `fixture-admin` can write; `fixture-reader` can only read. `fixture-other` selects a second synthetic workspace to test credential changes. The fixture does not model production authentication or payload limits.
 - Keep Terraform schema, state and diagnostics in [internal/provider](internal/provider). Pass request contexts through to [internal/client](internal/client). Replace that temporary client with a **pinned public release** of the independent Go SDK when available.
 - Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying.
 - Add offline CLI coverage for new behavior. Keep live credentials and publishing out of contributor jobs. Hosted workspace verification and registry release are separate follow-ups.

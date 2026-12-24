@@ -5,13 +5,17 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -22,9 +26,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// TestMain clears BONEZ_URL so that a developer's shell cannot affect the tests.
+// TestMain clears BONEZ_URL and the client credentials so that a developer's shell cannot affect the tests.
 func TestMain(m *testing.M) {
 	os.Unsetenv("BONEZ_URL")
+	os.Unsetenv("BONEZ_CLIENT_ID")
+	os.Unsetenv("BONEZ_CLIENT_SECRET")
 	os.Exit(m.Run())
 }
 
@@ -194,7 +200,7 @@ func TestConfigureRequiresToken(t *testing.T) {
 	if d.Summary() != "Invalid Bonez configuration" {
 		t.Fatalf("summary = %q", d.Summary())
 	}
-	const wantDetail = "Set BONEZ_TOKEN or configure token."
+	const wantDetail = "Set token (or BONEZ_TOKEN) or client_id and client_secret (or BONEZ_CLIENT_ID and BONEZ_CLIENT_SECRET)."
 	if d.Detail() != wantDetail {
 		t.Fatalf("detail = %q, want %q", d.Detail(), wantDetail)
 	}
@@ -270,7 +276,7 @@ func TestConfigureWhitespaceEnvTokenRequiresToken(t *testing.T) {
 	if d.Summary() != "Invalid Bonez configuration" {
 		t.Fatalf("summary = %q", d.Summary())
 	}
-	const wantDetail = "Set BONEZ_TOKEN or configure token."
+	const wantDetail = "Set token (or BONEZ_TOKEN) or client_id and client_secret (or BONEZ_CLIENT_ID and BONEZ_CLIENT_SECRET)."
 	if d.Detail() != wantDetail {
 		t.Fatalf("detail = %q, want %q", d.Detail(), wantDetail)
 	}
@@ -411,4 +417,360 @@ func TestConfigurePinsWorkspace(t *testing.T) {
 			t.Fatalf("detail = %q, want HTTP 401", d.Detail())
 		}
 	})
+}
+
+const testClientID = "svc_0123456789abcdef0123456789abcdef"
+
+func TestResolveCredentials(t *testing.T) {
+	cases := []struct {
+		name                    string
+		env                     map[string]string // absent keys are unset
+		token, clientID, secret types.String
+		want                    credentials
+		wantErr                 string
+	}{
+		{"block token beats environment pair", map[string]string{"BONEZ_CLIENT_ID": testClientID, "BONEZ_CLIENT_SECRET": "s"}, types.StringValue("block"), types.StringNull(), types.StringNull(), credentials{token: "block"}, ""},
+		{"block token with block client_id", nil, types.StringValue("block"), types.StringValue(testClientID), types.StringNull(), credentials{}, "Set either token or client_id and client_secret, not both."},
+		{"block token with block client_secret", nil, types.StringValue("block"), types.StringNull(), types.StringValue("s"), credentials{}, "Set either token or client_id and client_secret, not both."},
+		{"block pair", nil, types.StringNull(), types.StringValue(testClientID), types.StringValue("s"), credentials{clientID: testClientID, clientSecret: "s"}, ""},
+		{"block client_id with environment secret", map[string]string{"BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringValue(testClientID), types.StringNull(), credentials{clientID: testClientID, clientSecret: "s"}, ""},
+		{"block client_secret with environment id", map[string]string{"BONEZ_CLIENT_ID": testClientID}, types.StringNull(), types.StringNull(), types.StringValue("s"), credentials{clientID: testClientID, clientSecret: "s"}, ""},
+		{"block client_id without any secret", nil, types.StringNull(), types.StringValue(testClientID), types.StringNull(), credentials{}, "Set client_secret (or BONEZ_CLIENT_SECRET)."},
+		{"block client_id never falls back to stale BONEZ_TOKEN", map[string]string{"BONEZ_TOKEN": "stale"}, types.StringNull(), types.StringValue(testClientID), types.StringNull(), credentials{}, "Set client_secret (or BONEZ_CLIENT_SECRET)."},
+		{"block pair beats stale BONEZ_TOKEN", map[string]string{"BONEZ_TOKEN": "stale"}, types.StringNull(), types.StringValue(testClientID), types.StringValue("s"), credentials{clientID: testClientID, clientSecret: "s"}, ""},
+		{"environment token", map[string]string{"BONEZ_TOKEN": "env"}, types.StringNull(), types.StringNull(), types.StringNull(), credentials{token: "env"}, ""},
+		{"environment token beats environment pair", map[string]string{"BONEZ_TOKEN": "env", "BONEZ_CLIENT_ID": testClientID, "BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringNull(), types.StringNull(), credentials{token: "env"}, ""},
+		{"environment pair", map[string]string{"BONEZ_CLIENT_ID": testClientID, "BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringNull(), types.StringNull(), credentials{clientID: testClientID, clientSecret: "s"}, ""},
+		{"environment id without secret", map[string]string{"BONEZ_CLIENT_ID": testClientID}, types.StringNull(), types.StringNull(), types.StringNull(), credentials{}, "Set client_secret (or BONEZ_CLIENT_SECRET)."},
+		{"environment secret without id", map[string]string{"BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringNull(), types.StringNull(), credentials{}, "Set client_id (or BONEZ_CLIENT_ID)."},
+		{"nothing set", nil, types.StringNull(), types.StringNull(), types.StringNull(), credentials{}, "Set token (or BONEZ_TOKEN) or client_id and client_secret (or BONEZ_CLIENT_ID and BONEZ_CLIENT_SECRET)."},
+		{"whitespace block token is unset", map[string]string{"BONEZ_TOKEN": "env"}, types.StringValue("  "), types.StringNull(), types.StringNull(), credentials{token: "env"}, ""},
+		{"whitespace block client_id is an error, not the environment", map[string]string{"BONEZ_CLIENT_ID": testClientID, "BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringValue(" "), types.StringNull(), credentials{}, "client_id is blank. Set a service account ID or remove the argument."},
+		{"empty block client_id with environment pair", map[string]string{"BONEZ_CLIENT_ID": testClientID, "BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringValue(""), types.StringNull(), credentials{}, "client_id is blank. Set a service account ID or remove the argument."},
+		{"blank block client_secret never falls to stale BONEZ_TOKEN", map[string]string{"BONEZ_TOKEN": "stale", "BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringValue(testClientID), types.StringValue("  "), credentials{}, "client_secret is blank. Set the secret or remove the argument."},
+		{"blank block pair with BONEZ_TOKEN set", map[string]string{"BONEZ_TOKEN": "stale"}, types.StringNull(), types.StringValue(""), types.StringValue(" "), credentials{}, "client_id is blank. Set a service account ID or remove the argument."},
+		{"blank block pair with environment pair", map[string]string{"BONEZ_CLIENT_ID": testClientID, "BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringValue(" "), types.StringValue(""), credentials{}, "client_id is blank. Set a service account ID or remove the argument."},
+		{"null block client_secret is omitted", map[string]string{"BONEZ_CLIENT_SECRET": "s"}, types.StringNull(), types.StringValue(testClientID), types.StringNull(), credentials{clientID: testClientID, clientSecret: "s"}, ""},
+		{"whitespace environment token is unset", map[string]string{"BONEZ_TOKEN": "  "}, types.StringNull(), types.StringNull(), types.StringNull(), credentials{}, "Set token (or BONEZ_TOKEN) or client_id and client_secret (or BONEZ_CLIENT_ID and BONEZ_CLIENT_SECRET)."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{"BONEZ_TOKEN", "BONEZ_CLIENT_ID", "BONEZ_CLIENT_SECRET"} {
+				value, ok := tc.env[key]
+				setEnv(t, key, value, !ok)
+			}
+			got, err := resolveCredentials(tc.token, tc.clientID, tc.secret)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("resolveCredentials() error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("resolveCredentials() = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// tokenGateway serves the token route with the given status and body, and the workspace route for workspaceID.
+func tokenGateway(t *testing.T, status int, body, workspaceID string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1alpha1/oauth/token":
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		case "/api/v1alpha1/workspace":
+			_, _ = w.Write([]byte(`{"id":"` + workspaceID + `","slug":"example"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestConfigureClientCredentials(t *testing.T) {
+	setEnv(t, "BONEZ_BASE_URL", "", true)
+	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_TOKEN", "", true)
+	pair := map[string]tftypes.Value{"client_id": stringValue(testClientID), "client_secret": stringValue("secret")}
+
+	t.Run("verifies the workspace", func(t *testing.T) {
+		server := tokenGateway(t, http.StatusOK, `{"access_token":"bws_test","token_type":"Bearer","expires_in":3600,"scope":"workspace.terraform"}`, "ws-123")
+		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": stringValue(server.URL), "client_id": pair["client_id"], "client_secret": pair["client_secret"]})
+		assertClient(t, resp)
+	})
+	t.Run("rejected pair is an authentication error", func(t *testing.T) {
+		server := tokenGateway(t, http.StatusUnauthorized, `{"error":"invalid_client","ref":"r1"}`, "ws-123")
+		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": stringValue(server.URL), "client_id": pair["client_id"], "client_secret": pair["client_secret"]})
+		if resp.ResourceData != nil {
+			t.Fatal("client configured despite the error")
+		}
+		d := onlyError(t, resp.Diagnostics)
+		if d.Summary() != "Cannot authenticate to Bonez" || !strings.Contains(d.Detail(), "rejected the client ID and secret pair") {
+			t.Fatalf("diagnostic = %q: %q", d.Summary(), d.Detail())
+		}
+		if strings.Contains(d.Detail(), "invalid_client") {
+			t.Fatalf("detail %q echoes server text", d.Detail())
+		}
+	})
+	t.Run("malformed client_id is rejected without echo", func(t *testing.T) {
+		resp := configureProviderWith(t, map[string]tftypes.Value{"client_id": stringValue("svc_NOT-A-VALID-ID"), "client_secret": stringValue("secret")})
+		d := onlyError(t, resp.Diagnostics)
+		if d.Summary() != "Invalid Bonez configuration" || !strings.Contains(d.Detail(), "client_id must be a service account ID") || strings.Contains(d.Detail(), "NOT-A-VALID") {
+			t.Fatalf("diagnostic = %q: %q", d.Summary(), d.Detail())
+		}
+	})
+	t.Run("unknown client_secret", func(t *testing.T) {
+		resp := configureProviderWith(t, map[string]tftypes.Value{"client_id": pair["client_id"], "client_secret": tftypes.NewValue(tftypes.String, tftypes.UnknownValue)})
+		if d := onlyError(t, resp.Diagnostics); d.Summary() != "Unknown Bonez configuration" {
+			t.Fatalf("summary = %q", d.Summary())
+		}
+	})
+	t.Run("token and pair in the block", func(t *testing.T) {
+		resp := configureProviderWith(t, map[string]tftypes.Value{"token": stringValue("fixture-admin"), "client_id": pair["client_id"]})
+		if d := onlyError(t, resp.Diagnostics); d.Summary() != "Invalid Bonez configuration" {
+			t.Fatalf("summary = %q", d.Summary())
+		}
+	})
+}
+
+func TestAuthErrorMessages(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		summary string
+		detail  string
+	}{
+		{"401", &client.TokenError{Status: 401}, "Cannot authenticate to Bonez", "the secret is not revoked"},
+		{"400", &client.TokenError{Status: 400}, "Cannot authenticate to Bonez", "enabled for the workspace API"},
+		{"400 grant", &client.TokenError{Status: 400}, "Cannot authenticate to Bonez", "workspace.terraform"},
+		{"workspace check 401", &client.RenewalError{Err: &client.APIError{Status: 401}}, "Cannot authenticate to Bonez", "HTTP 401, so the request was not accepted. Check base_url"},
+		{"workspace check 403", &client.RenewalError{Err: &client.APIError{Status: 403}}, "Cannot authenticate to Bonez", "HTTP 403, so the request was not accepted. Service accounts need"},
+		{"workspace check 404", &client.RenewalError{Err: &client.APIError{Status: 404}}, "Cannot authenticate to Bonez", "HTTP 404, so the request was not accepted. Check base_url"},
+		{"workspace check 503", &client.RenewalError{Err: &client.APIError{Status: 503}}, "Cannot authenticate to Bonez", "HTTP 503, so the request was not accepted. The gateway is unavailable."},
+		{"no response", &client.TokenError{}, "Cannot authenticate to Bonez", "Try again."},
+		{"429", &client.TokenError{Status: 429}, "Cannot authenticate to Bonez", "Try again."},
+		{"503", &client.TokenError{Status: 503}, "Cannot authenticate to Bonez", "Try again."},
+		{"malformed", &client.TokenError{Status: 200}, "Cannot authenticate to Bonez", "invalid token response"},
+		{"redirect", &client.TokenError{Status: 302}, "Cannot authenticate to Bonez", "may not serve client credentials"},
+		{"not found", &client.TokenError{Status: 404}, "Cannot authenticate to Bonez", "may not serve client credentials"},
+		{"workspace changed", client.ErrWorkspaceChanged, "Bonez workspace changed", "fresh plan"},
+		{"workspace mismatch", client.ErrWorkspaceMismatch, "Bonez workspace mismatch", "workspace_id"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var diags diag.Diagnostics
+			if !authError(&diags, tc.err) {
+				t.Fatalf("authError(%v) = false", tc.err)
+			}
+			d := onlyError(t, diags)
+			if d.Summary() != tc.summary || !strings.Contains(d.Detail(), tc.detail) {
+				t.Fatalf("diagnostic = %q: %q, want %q containing %q", d.Summary(), d.Detail(), tc.summary, tc.detail)
+			}
+		})
+	}
+	var diags diag.Diagnostics
+	if authError(&diags, &client.APIError{Status: 401}) || diags.HasError() {
+		t.Fatal("authError handled an API error")
+	}
+}
+
+// probeGateway issues client credentials tokens. Tokens minted after probe is set fail the workspace check that way.
+type probeGateway struct {
+	server *httptest.Server
+
+	mu        sync.Mutex
+	lifetime  int64
+	probe     string
+	reject    bool
+	minted    int
+	tokens    map[string]bool
+	poisoned  map[string]bool
+	writes    int
+	dropSkill bool
+}
+
+func newProbeGateway(t *testing.T, lifetime int64) *probeGateway {
+	t.Helper()
+	g := &probeGateway{lifetime: lifetime, tokens: map[string]bool{}, poisoned: map[string]bool{}}
+	g.server = httptest.NewServer(g)
+	t.Cleanup(g.server.Close)
+	return g
+}
+
+func (g *probeGateway) set(change func(*probeGateway)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	change(g)
+}
+
+func (g *probeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	switch r.URL.Path {
+	case "/api/v1alpha1/oauth/token":
+		g.minted++
+		token = fmt.Sprintf("bws_%d", g.minted)
+		g.tokens[token] = true
+		g.poisoned[token] = g.probe != ""
+		_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":%d}`, token, g.lifetime)
+		return
+	case "/api/v1alpha1/workspace":
+		if !g.tokens[token] {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if g.poisoned[token] {
+			switch g.probe {
+			case "drop":
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				_ = conn.Close()
+			case "empty":
+				_, _ = io.WriteString(w, `{}`)
+			case "403":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"code":"forbidden"}`)
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"code":"unavailable"}`)
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"ws-123","slug":"example"}`)
+		return
+	}
+	if !g.tokens[token] {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if g.reject {
+		g.reject = false
+		delete(g.tokens, token)
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if g.dropSkill {
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		_ = conn.Close()
+		return
+	}
+	g.writes++
+	_, _ = io.WriteString(w, `{}`)
+}
+
+// TestRenewalFailureIsNotReportedAsUnknownOutcome runs a failed renewal through the skill and rig error mapping.
+func TestRenewalFailureIsNotReportedAsUnknownOutcome(t *testing.T) {
+	ctx := context.Background()
+	spec := client.Spec{Description: "Review", Body: "Check the change."}
+	for _, mode := range []string{"drop", "empty", "403", "503"} {
+		for _, path := range []string{"time-based before the first send", "after a 401"} {
+			t.Run(mode+", "+path, func(t *testing.T) {
+				t.Parallel()
+				lifetime := int64(3600)
+				if strings.HasPrefix(path, "time") {
+					lifetime = 1
+				}
+				g := newProbeGateway(t, lifetime)
+				c, err := client.NewClientCredentials(g.server.URL, testClientID, "secret")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bound, err := c.BindWorkspace(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g.set(func(g *probeGateway) { g.probe, g.reject = mode, !strings.HasPrefix(path, "time") })
+				if strings.HasPrefix(path, "time") {
+					time.Sleep(1100 * time.Millisecond) // the first token expires, so the write renews before sending
+				}
+				_, err = bound.Create(ctx, "review", spec)
+				if err == nil {
+					t.Fatal("Create() succeeded")
+				}
+				g.mu.Lock()
+				writes := g.writes
+				g.mu.Unlock()
+				if writes != 0 {
+					t.Fatalf("accepted writes = %d, want 0", writes)
+				}
+				var skill, rig diag.Diagnostics
+				skillError(&skill, "create", err)
+				rigError(&rig, "create", err)
+				errs := append(skill.Errors(), rig.Errors()...)
+				if len(errs) != 2 {
+					t.Fatalf("diagnostics = %v and %v, want one error each", skill, rig)
+				}
+				for _, d := range errs {
+					if d.Summary() != "Cannot authenticate to Bonez" || !strings.Contains(d.Detail(), "not accepted") {
+						t.Fatalf("diagnostic = %q: %q", d.Summary(), d.Detail())
+					}
+					if strings.Contains(d.Detail(), "may be unknown") {
+						t.Fatalf("detail %q blames the write", d.Detail())
+					}
+					// Only the workspace check's own status is shown, and only when it answered with an error.
+					status := mode == "403" || mode == "503"
+					if strings.Contains(d.Detail(), "HTTP") != status || status && !strings.Contains(d.Detail(), "workspace check returned HTTP "+mode) {
+						t.Fatalf("detail %q does not report the workspace check status correctly", d.Detail())
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestFirstSignInReportsWorkspaceStatus covers Configure, where the workspace check fails before any token is accepted.
+func TestFirstSignInReportsWorkspaceStatus(t *testing.T) {
+	for _, mode := range []string{"403", "503"} {
+		t.Run(mode, func(t *testing.T) {
+			g := newProbeGateway(t, 3600)
+			g.set(func(g *probeGateway) { g.probe = mode })
+			c, err := client.NewClientCredentials(g.server.URL, testClientID, "secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.BindWorkspace(context.Background())
+			var diags diag.Diagnostics
+			workspaceError(&diags, err)
+			if d := onlyError(t, diags); !strings.Contains(d.Detail(), "workspace check returned HTTP "+mode) {
+				t.Fatalf("detail = %q, want the workspace check status", d.Detail())
+			}
+		})
+	}
+}
+
+// TestResendConnectionDropIsNotRenewalFailure checks that a connection lost after a renewal and a resend
+// is reported as an outcome that may be unknown, not as a request that was not accepted.
+func TestResendConnectionDropIsNotRenewalFailure(t *testing.T) {
+	ctx := context.Background()
+	spec := client.Spec{Description: "Review", Body: "Check the change."}
+	g := newProbeGateway(t, 3600)
+	c, err := client.NewClientCredentials(g.server.URL, testClientID, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := c.BindWorkspace(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.set(func(g *probeGateway) { g.reject, g.dropSkill = true, true })
+	_, err = bound.Create(ctx, "review", spec)
+	if err == nil {
+		t.Fatal("Create() succeeded")
+	}
+	var renewal *client.RenewalError
+	if errors.As(err, &renewal) {
+		t.Fatalf("resend drop reported as a renewal failure: %v", err)
+	}
+	var diags diag.Diagnostics
+	skillError(&diags, "create", err)
+	errs := diags.Errors()
+	if len(errs) != 1 || !strings.Contains(errs[0].Detail(), "may be unknown") {
+		t.Fatalf("diagnostics = %v, want an outcome that may be unknown", diags)
+	}
 }
