@@ -83,7 +83,7 @@ func skillError(diags *diag.Diagnostics, operation string, err error) {
 			if skillNotFound(err) {
 				detail += "Skill not found."
 			} else {
-				detail += "The gateway did not confirm skill absence. Check the API URL and routing."
+				detail += "The gateway did not confirm skill absence. Check base_url (or BONEZ_BASE_URL) and routing."
 			}
 		case http.StatusConflict:
 			detail += "Check whether the skill is managed in a repository."
