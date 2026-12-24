@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Exercise the built plugin via Terraform CLI, never a registry or a live workspace."""
 
 import json

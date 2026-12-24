@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Disposable localhost-only fixture for workspace discovery, skills and rigs."""
 
 import argparse
