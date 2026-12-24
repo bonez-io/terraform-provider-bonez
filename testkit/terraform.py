@@ -3,7 +3,10 @@
 
 """Exercise the built plugin via Terraform CLI, never a registry or a live workspace."""
 
+import base64
 import json
+import os
+import stat
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -12,8 +15,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
+import zipfile
 
-from server import seed_examples
+from server import PAIRS, seed_examples
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDRESS = 'bonez_skill.review'
@@ -45,7 +49,7 @@ def check_provider(app, env):
         cli_env.update(TF_CLI_CONFIG_FILE=str(config), TF_INPUT='0', CHECKPOINT_DISABLE='1')
 
         def tf(*args, code=0, token='fixture-admin', error=None, cwd=module, env=None):
-            result = subprocess.run(['terraform', *args], cwd=cwd, env=dict(cli_env, BONEZ_TOKEN=token, **(env or {})),
+            result = subprocess.run(['terraform', *args], cwd=cwd, env={**cli_env, 'BONEZ_TOKEN': token, **(env or {})},
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
             if result.returncode != code or (error and error not in result.stdout):
                 raise AssertionError(f'terraform {args}: exit {result.returncode}\n{result.stdout}')
@@ -68,6 +72,7 @@ def check_provider(app, env):
         check_discovery(app, discovery, partial(tf, cwd=discovery, token='fixture-reader'))
 
         check_provider_workspace(app, work, tf)
+        check_client_credentials(app, work, tf)
 
         tf('init')
         tf('validate')
@@ -161,6 +166,155 @@ def check_provider(app, env):
         for kind in ('skill', 'rig'):
             module_copy = copy_example(kind, work / f'import-{kind}')
             check_migration(app, partial(tf, cwd=module_copy), module_copy, mirror, kind)
+
+
+CREDENTIALS_HEADER = """terraform {
+  required_providers {
+    bonez = { source = "bonez-io/bonez" }
+  }
+}
+
+variable "bonez_client_id" {
+  type      = string
+  ephemeral = true
+}
+
+variable "bonez_client_secret" {
+  type      = string
+  ephemeral = true
+  sensitive = true
+}
+
+provider "bonez" {
+  client_id     = var.bonez_client_id
+  client_secret = var.bonez_client_secret
+
+  workspace_id = "@WORKSPACE@"
+}
+"""
+
+CREDENTIALS_SKILL = """
+resource "bonez_skill" "a" {
+  name        = "creds-a"
+  description = "Client credentials check"
+  body        = "Created with a service account."
+}
+"""
+
+CREDENTIALS_WAIT = """
+resource "bonez_skill" "a" {
+  name        = "creds-a"
+  description = "Renew during apply"
+  body        = "Created before the wait."
+}
+
+resource "terraform_data" "wait" {
+  input = bonez_skill.a.id
+  provisioner "local-exec" {
+    command = "sleep 4"
+  }
+}
+
+resource "bonez_skill" "b" {
+  name        = "creds-b"
+  description = "Renew during apply"
+  body        = "Created after ${terraform_data.wait.output}."
+}
+"""
+
+
+def pair(bearer):
+    """The synthetic service account that exchanges for a fixture bearer."""
+    return next((client_id, secret) for client_id, (secret, fixture) in PAIRS.items() if fixture == bearer)
+
+
+def check_client_credentials(app, work, tf):
+    admin_id, admin_secret = pair('fixture-admin')
+    reader_id, reader_secret = pair('fixture-reader')
+    other_id, other_secret = pair('fixture-other')
+    workspace = app.pages['workspace', None]['id']
+    module = work / 'credentials'
+    module.mkdir()
+    main, tfvars = module / 'main.tf', module / 'terraform.tfvars'
+    run = partial(tf, cwd=module, token='')
+    # Check the Basic header form of each pair as well as the bare secret.
+    secrets = [secret for secret, _ in PAIRS.values()]
+    secrets += [base64.b64encode(f'{client_id}:{secret}'.encode()).decode() for client_id, (secret, _) in PAIRS.items()]
+
+    def write_config(resources):
+        main.write_text(CREDENTIALS_HEADER.replace('@WORKSPACE@', workspace) + resources)
+
+    def set_pair(client_id, secret):
+        tfvars.unlink(missing_ok=True)
+        fd = os.open(tfvars, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as file:
+            file.write(f'bonez_client_id = "{client_id}"\nbonez_client_secret = "{secret}"\n')
+        assert stat.S_IMODE(os.stat(tfvars).st_mode) == 0o600
+
+    def plan(*options, code=2):
+        run('plan', '-detailed-exitcode', '-out=creds.tfplan', *options, code=code)
+
+    def no_leaks(data):
+        for secret in secrets + app.issued:
+            assert secret.encode() not in data, 'a credential or token leaked'
+
+    write_config(CREDENTIALS_SKILL)
+    set_pair(admin_id, admin_secret)
+    run('init')
+    plan()
+    run('apply', 'creds.tfplan')
+    run('plan', '-detailed-exitcode')
+    run('plan', '-detailed-exitcode', token='invalid')  # the block pair beats a stale BONEZ_TOKEN
+    assert app.rows['creds-a']['spec']['description'] == 'Client credentials check'
+
+    with zipfile.ZipFile(module / 'creds.tfplan') as archive:
+        members = [archive.read(name) for name in archive.namelist()]
+    for data in members + [run('show', '-json').encode(), run('show', '-json', 'creds.tfplan').encode(),
+                           run('plan', '-detailed-exitcode', env=dict(TF_LOG='TRACE')).encode()]:
+        no_leaks(data)
+    print('ok: client credentials plan, apply and empty plans without BONEZ_TOKEN, with no leaks')
+
+    run('destroy', '-auto-approve')
+    write_config(CREDENTIALS_WAIT)
+    app.token_lifetime = 3
+    plan()
+    exchanges, rejected = app.exchanges, app.rejected
+    run('apply', 'creds.tfplan')
+    app.token_lifetime = 3600
+    assert app.exchanges - exchanges >= 2 and app.rejected == rejected, 'the token was not renewed before use'
+    run('destroy', '-auto-approve')
+    print('ok: client credentials renew during a long apply without rejected requests')
+
+    write_config(CREDENTIALS_SKILL)
+    app.reject_next = 'PUT'
+    plan()
+    exchanges = app.exchanges
+    run('apply', 'creds.tfplan')
+    assert app.exchanges - exchanges == 2 and app.reject_next is None and 'creds-a' in app.rows
+    print('ok: client credentials retry one rejected PUT with one renewal and one object')
+
+    plan('-destroy')
+    set_pair(other_id, other_secret)
+    run('apply', 'creds.tfplan', code=1, error='Bonez workspace mismatch')
+    run('plan', '-detailed-exitcode', code=1, error='Bonez workspace mismatch')
+    assert app.other_skill_requests == 0 and not app.other_rows and 'creds-a' in app.rows
+    set_pair(admin_id, admin_secret)
+    print('ok: client credentials for another workspace fail at Configure and write nothing')
+
+    set_pair(admin_id, 'wrong-secret')
+    run('plan', '-detailed-exitcode', code=1, error='rejected the client ID and secret pair')
+    set_pair(reader_id, reader_secret)
+    run('destroy', '-auto-approve', code=1, error='Writes need a terraform key')
+    assert 'creds-a' in app.rows
+    set_pair(admin_id, admin_secret)
+    app.token_fault = '503'
+    run('plan', '-detailed-exitcode', code=1, error='The gateway is unavailable')
+    app.token_fault = 'malformed'
+    run('plan', '-detailed-exitcode', code=1, error='invalid token response')
+    app.token_fault = None
+    run('destroy', '-auto-approve')
+    assert 'creds-a' not in app.rows and not run('state', 'list').strip()
+    print('ok: client credentials report wrong secrets, read-only grants, gateway faults and malformed responses')
 
 
 def check_provider_workspace(app, work, tf):

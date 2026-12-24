@@ -1,6 +1,7 @@
 .terraform/
 *.tfstate*
 *.tfvars
+*.tfvars.json
 *.tfplan
 terraform-provider-bonez
 .env*

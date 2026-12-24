@@ -20,6 +20,7 @@ type Client struct {
 	origin, token string
 	http          *http.Client
 	expectedID    string
+	credentials   *clientCredentials // nil for a static token
 }
 
 type Spec struct {
@@ -47,15 +48,27 @@ func (e *APIError) Error() string {
 }
 
 func New(origin, token string) (*Client, error) {
+	c, err := newClient(origin)
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, fmt.Errorf("expected a bearer token")
+	}
+	c.token = token
+	return c, nil
+}
+
+func newClient(origin string) (*Client, error) {
 	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || token == "" {
-		return nil, fmt.Errorf("expected an API origin and bearer token")
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("expected an API origin")
 	}
 	local := u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
 		return nil, fmt.Errorf("HTTPS required outside loopback")
 	}
-	return &Client{origin: strings.TrimSuffix(origin, "/"), token: token, http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{origin: strings.TrimSuffix(origin, "/"), http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // ExpectWorkspace makes Workspace fail with ErrWorkspaceMismatch unless the token selects id.
@@ -133,8 +146,26 @@ func (c *BoundClient) call(ctx context.Context, method, name string, spec *Spec,
 }
 
 func (c *Client) do(req *http.Request, out any) (string, error) {
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	res, err := c.http.Do(req)
+	token, err := c.bearer(req.Context(), "")
+	if err != nil {
+		return "", err
+	}
+	res, err := c.send(req, token)
+	replayable := req.GetBody != nil || req.Body == nil || req.Body == http.NoBody
+	if err == nil && res.StatusCode == http.StatusUnauthorized && c.credentials != nil && replayable {
+		// The gateway rejected the token before acting on the request, so one renewal and one identical resend are safe.
+		res.Body.Close()
+		if token, err = c.bearer(req.Context(), token); err != nil {
+			return "", err
+		}
+		retry := req.Clone(req.Context())
+		if req.GetBody != nil {
+			if retry.Body, err = req.GetBody(); err != nil {
+				return "", err
+			}
+		}
+		res, err = c.send(retry, token)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -150,4 +181,9 @@ func (c *Client) do(req *http.Request, out any) (string, error) {
 		return "", problem
 	}
 	return res.Header.Get("ETag"), json.NewDecoder(res.Body).Decode(out)
+}
+
+func (c *Client) send(req *http.Request, token string) (*http.Response, error) {
+	req.Header.Set("Authorization", "Bearer "+token)
+	return c.http.Do(req)
 }

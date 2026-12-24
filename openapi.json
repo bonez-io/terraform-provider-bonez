@@ -362,6 +362,102 @@
         "title": "CancelRunRequest",
         "type": "object"
       },
+      "ClientSecret": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at"
+        ],
+        "title": "ClientSecret",
+        "type": "object"
+      },
+      "ClientSecretIssued": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_secret": {
+            "description": "Returned once. Keep out of logs and managed state.",
+            "title": "Client Secret",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "client_id",
+          "client_secret"
+        ],
+        "title": "ClientSecretIssued",
+        "type": "object"
+      },
+      "ClientSecrets": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClientSecret"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ClientSecrets",
+        "type": "object"
+      },
+      "ClientToken": {
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "read",
+              "terraform"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "token_type": {
+            "const": "Bearer",
+            "title": "Token Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "scope"
+        ],
+        "title": "ClientToken",
+        "type": "object"
+      },
       "CloudLogEvidence": {
         "properties": {
           "end": {
@@ -3345,7 +3441,23 @@
             "type": "string"
           },
           "grant": {
-            "$ref": "#/components/schemas/SkillReadGrant"
+            "discriminator": {
+              "mapping": {
+                "skills.read": "#/components/schemas/SkillReadGrant",
+                "workspace.read": "#/components/schemas/WorkspaceGrant",
+                "workspace.terraform": "#/components/schemas/WorkspaceGrant"
+              },
+              "propertyName": "capability"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkillReadGrant"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceGrant"
+              }
+            ],
+            "title": "Grant"
           },
           "name": {
             "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
@@ -4690,6 +4802,25 @@
         "title": "WorkspaceEnvironments",
         "type": "object"
       },
+      "WorkspaceGrant": {
+        "additionalProperties": false,
+        "description": "The same operations as a developer key's `read` or `terraform` scope.",
+        "properties": {
+          "capability": {
+            "enum": [
+              "workspace.read",
+              "workspace.terraform"
+            ],
+            "title": "Capability",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability"
+        ],
+        "title": "WorkspaceGrant",
+        "type": "object"
+      },
       "WorkspaceImportPreview": {
         "additionalProperties": false,
         "properties": {
@@ -5707,7 +5838,23 @@
             "title": "Expires At"
           },
           "grant": {
-            "$ref": "#/components/schemas/SkillReadGrant"
+            "discriminator": {
+              "mapping": {
+                "skills.read": "#/components/schemas/SkillReadGrant",
+                "workspace.read": "#/components/schemas/WorkspaceGrant",
+                "workspace.terraform": "#/components/schemas/WorkspaceGrant"
+              },
+              "propertyName": "capability"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SkillReadGrant"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceGrant"
+              }
+            ],
+            "title": "Grant"
           },
           "id": {
             "title": "Id",
@@ -5734,6 +5881,7 @@
             "title": "Revoked At"
           },
           "skill_id": {
+            "description": "Empty for a workspace grant.",
             "title": "Skill Id",
             "type": "string"
           },
@@ -5768,6 +5916,22 @@
           "revoked_at"
         ],
         "title": "WorkspaceServiceAccount",
+        "type": "object"
+      },
+      "WorkspaceServiceAccounts": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceServiceAccount"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "WorkspaceServiceAccounts",
         "type": "object"
       },
       "WorkspaceSession": {
@@ -6653,8 +6817,13 @@
     },
     "securitySchemes": {
       "bearer": {
-        "description": "Signed-in workspace session or a developer key with a listed x-bonez-key-scope.",
+        "description": "Signed-in workspace session or a developer key or client-credentials token with a listed x-bonez-key-scope.",
         "scheme": "bearer",
+        "type": "http"
+      },
+      "client": {
+        "description": "A service account ID and its client secret.",
+        "scheme": "basic",
         "type": "http"
       },
       "service": {
@@ -6666,7 +6835,7 @@
   },
   "info": {
     "title": "Bonez workspace API",
-    "version": "0.1.0-alpha.5"
+    "version": "0.1.0-alpha.6"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -13127,6 +13296,104 @@
         "x-bonez-domain": "F"
       }
     },
+    "/api/v1alpha1/oauth/token": {
+      "post": {
+        "description": "Exchange a service account's client ID and secret (HTTP Basic) for a one-hour token.",
+        "operationId": "exchangeClientCredentials",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "grant_type": {
+                    "const": "client_credentials",
+                    "title": "Grant Type",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "read",
+                          "terraform"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Defaults to the account's full grant.",
+                    "title": "Scope"
+                  }
+                },
+                "required": [
+                  "grant_type"
+                ],
+                "title": "ClientTokenRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid grant, scope or request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid client"
+          }
+        },
+        "security": [
+          {
+            "client": []
+          }
+        ],
+        "summary": "Exchange",
+        "x-bonez-domain": "H"
+      }
+    },
     "/api/v1alpha1/plugins": {
       "get": {
         "description": "List uploaded plugin names, whether active, and the number of retained versions.",
@@ -15141,8 +15408,116 @@
       }
     },
     "/api/v1alpha1/service-accounts": {
+      "get": {
+        "description": "Admin: list the organization's service accounts that have not been revoked.",
+        "operationId": "listServiceAccounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceServiceAccounts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient rights"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid input"
+          }
+        },
+        "summary": "List Accounts",
+        "x-bonez-domain": "H"
+      },
       "post": {
-        "description": "Admin: grant one existing org skill. Changing the grant or policy requires a new account.",
+        "description": "Admin: grant one existing org skill or a workspace scope. Changing the grant or policy requires a new account.",
         "operationId": "createServiceAccount",
         "requestBody": {
           "content": {
@@ -15627,9 +16002,376 @@
         "x-bonez-domain": "H"
       }
     },
+    "/api/v1alpha1/service-accounts/{account_id}/secrets": {
+      "get": {
+        "description": "Admin: list the active client secrets by ID. The values are never shown again.",
+        "operationId": "listServiceSecrets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "pattern": "^svc_[0-9a-f]{32}$",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientSecrets"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient rights"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid input"
+          }
+        },
+        "summary": "List Secrets",
+        "x-bonez-domain": "H"
+      },
+      "post": {
+        "description": "Admin: show a client secret once. An account holds at most two, so one can replace the other without downtime.",
+        "operationId": "createServiceSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "pattern": "^svc_[0-9a-f]{32}$",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientSecretIssued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient rights"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid input"
+          }
+        },
+        "summary": "Create Secret",
+        "x-bonez-domain": "H"
+      }
+    },
+    "/api/v1alpha1/service-accounts/{account_id}/secrets/{secret_id}": {
+      "delete": {
+        "description": "Admin: revoke a client secret and every token it issued.",
+        "operationId": "revokeServiceSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "pattern": "^svc_[0-9a-f]{32}$",
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Secret Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient rights"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "ref": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Invalid input"
+          }
+        },
+        "summary": "Revoke Secret",
+        "x-bonez-domain": "H"
+      }
+    },
     "/api/v1alpha1/service-accounts/{account_id}/tokens": {
       "post": {
-        "description": "Admin: show a one-hour token once. Replaces any previous token and clears its approval.",
+        "description": "Admin: show a skill grant's one-hour token once. Replaces any previous token and clears its approval.",
         "operationId": "issueServiceToken",
         "parameters": [
           {

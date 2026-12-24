@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -49,16 +50,66 @@ func (r *workspaceResource) Configure(_ context.Context, req resource.ConfigureR
 	r.client = c
 }
 
+// authError reports a failed credential exchange, renewal or workspace match and returns false for other errors.
+func authError(diags *diag.Diagnostics, err error) bool {
+	var token *client.TokenError
+	var renewal *client.RenewalError
+	switch {
+	case errors.As(err, &token):
+		switch token.Status {
+		case http.StatusUnauthorized:
+			diags.AddError("Cannot authenticate to Bonez", "The gateway rejected the client ID and secret pair. Check that they match, that the secret is not revoked, and that base_url is the issuing gateway.")
+		case http.StatusBadRequest:
+			diags.AddError("Cannot authenticate to Bonez", "The gateway refused to issue a token. Check that the workspace is active and enabled for the workspace API, and that the account has the workspace.read or workspace.terraform grant.")
+		case 0, http.StatusTooManyRequests:
+			diags.AddError("Cannot authenticate to Bonez", "The gateway did not issue a token. Try again.")
+		case http.StatusOK:
+			diags.AddError("Cannot authenticate to Bonez", "The gateway returned an invalid token response.")
+		default:
+			if token.Status >= http.StatusInternalServerError {
+				diags.AddError("Cannot authenticate to Bonez", "The gateway is unavailable. Try again.")
+				break
+			}
+			diags.AddError("Cannot authenticate to Bonez", "Check base_url (or BONEZ_BASE_URL); this gateway may not serve client credentials.")
+		}
+	case errors.Is(err, client.ErrWorkspaceMismatch):
+		diags.AddError("Bonez workspace mismatch", "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID) in the provider configuration.")
+	case errors.Is(err, client.ErrWorkspaceChanged):
+		diags.AddError("Bonez workspace changed", "The renewed token selects a different workspace than the first token. Restore the original credentials and make a fresh plan.")
+	case errors.As(err, &renewal):
+		detail := "Authentication or the workspace check failed, so the request was not accepted. Check the provider credentials and workspace, then try again."
+		var problem *client.APIError
+		if errors.As(renewal, &problem) {
+			// The status belongs to the workspace check, not to the request that needed the token.
+			detail = fmt.Sprintf("The workspace check returned HTTP %d, so the request was not accepted. ", problem.Status)
+			switch {
+			case problem.Status >= http.StatusInternalServerError || problem.Status == http.StatusTooManyRequests:
+				detail += "The gateway is unavailable. Try again."
+			case problem.Status == http.StatusForbidden:
+				detail += "Service accounts need the workspace.read or workspace.terraform grant."
+			default:
+				detail += "Check base_url (or BONEZ_BASE_URL) and the provider credentials."
+			}
+		}
+		diags.AddError("Cannot authenticate to Bonez", detail)
+	default:
+		return false
+	}
+	return true
+}
+
 // workspaceError reports a failed workspace lookup.
 func workspaceError(diags *diag.Diagnostics, err error) {
-	if errors.Is(err, client.ErrWorkspaceMismatch) {
-		diags.AddError("Bonez workspace mismatch", "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID) in the provider configuration.")
+	if authError(diags, err) {
 		return
 	}
-	detail := "Check base_url (or BONEZ_BASE_URL) and token (or BONEZ_TOKEN)."
+	detail := "Check base_url (or BONEZ_BASE_URL) and provider credentials."
 	var problem *client.APIError
 	if errors.As(err, &problem) {
 		detail = fmt.Sprintf("Workspace API: HTTP %d. %s", problem.Status, detail)
+		if problem.Status == http.StatusForbidden {
+			detail += " Service accounts need the workspace.read or workspace.terraform grant."
+		}
 	}
 	diags.AddError("Cannot verify Bonez workspace", detail)
 }

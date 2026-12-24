@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
@@ -100,6 +101,9 @@ func (d *discoverySource[T]) Read(ctx context.Context, req datasource.ReadReques
 	}
 	result, err := d.read(d.client, ctx, selector.ValueString())
 	if err != nil {
+		if authError(&resp.Diagnostics, err) {
+			return
+		}
 		var problem *client.APIError
 		detail := "The workspace API did not return a valid response."
 		switch {
@@ -109,10 +113,11 @@ func (d *discoverySource[T]) Read(ctx context.Context, req datasource.ReadReques
 			detail = "Multiple visible matches. The " + d.key + " must be unique."
 		case errors.Is(err, client.ErrInvalidPage):
 			detail = "Invalid discovery page or repeated cursor."
-		case errors.Is(err, client.ErrWorkspaceMismatch):
-			detail = "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID) in the provider configuration."
 		case errors.As(err, &problem):
 			detail = fmt.Sprintf("Workspace API: HTTP %d. Check the workspace and token permissions.", problem.Status)
+			if problem.Status == http.StatusForbidden {
+				detail += " Service accounts need the workspace.read or workspace.terraform grant."
+			}
 		}
 		resp.Diagnostics.AddError("Cannot read Bonez "+d.kind, detail)
 		return
