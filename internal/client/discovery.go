@@ -12,6 +12,8 @@ var (
 	ErrNoMatch     = errors.New("no visible match")
 	ErrAmbiguous   = errors.New("multiple visible matches")
 	ErrInvalidPage = errors.New("invalid discovery page or repeated cursor")
+	// ErrWorkspaceMismatch means the token selects a workspace other than the one expected.
+	ErrWorkspaceMismatch = errors.New("token selects a different workspace")
 )
 
 type Workspace struct {
@@ -77,6 +79,9 @@ func (c *Client) Workspace(ctx context.Context) (Workspace, error) {
 	}
 	if w.ID == "" || w.Slug == "" {
 		return Workspace{}, errors.New("invalid workspace identity")
+	}
+	if c.expectedID != "" && w.ID != c.expectedID {
+		return Workspace{}, ErrWorkspaceMismatch
 	}
 	return w, nil
 }

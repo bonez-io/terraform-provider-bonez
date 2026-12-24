@@ -41,8 +41,8 @@ def check_provider(app, env):
         cli_env = {k: v for k, v in env.items() if not k.startswith('TF_')}
         cli_env.update(TF_CLI_CONFIG_FILE=str(config), TF_INPUT='0', CHECKPOINT_DISABLE='1')
 
-        def tf(*args, code=0, token='fixture-admin', error=None, cwd=module):
-            result = subprocess.run(['terraform', *args], cwd=cwd, env=dict(cli_env, BONEZ_TOKEN=token),
+        def tf(*args, code=0, token='fixture-admin', error=None, cwd=module, env=None):
+            result = subprocess.run(['terraform', *args], cwd=cwd, env=dict(cli_env, BONEZ_TOKEN=token, **(env or {})),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
             if result.returncode != code or (error and error not in result.stdout):
                 raise AssertionError(f'terraform {args}: exit {result.returncode}\n{result.stdout}')
@@ -63,6 +63,8 @@ def check_provider(app, env):
 
         discovery = copy_example('discovery', work / 'discovery')
         check_discovery(app, discovery, partial(tf, cwd=discovery, token='fixture-reader'))
+
+        check_provider_workspace(app, work, tf)
 
         tf('init')
         tf('validate')
@@ -156,6 +158,36 @@ def check_provider(app, env):
         for kind in ('skill', 'rig'):
             module_copy = copy_example(kind, work / f'import-{kind}')
             check_migration(app, partial(tf, cwd=module_copy), module_copy, mirror, kind)
+
+
+def check_provider_workspace(app, work, tf):
+    pinned = copy_example('skill', work / 'pinned')
+    tf = partial(tf, cwd=pinned)
+    main = pinned / 'main.tf'
+    original = main.read_text()
+    admin = app.pages['workspace', None]['id']
+    other = app.other_workspace['id']
+    assert f'provider "bonez" {{}}' in original
+    pinned_config = original.replace('provider "bonez" {}', f'provider "bonez" {{\n  workspace_id = "{admin}"\n}}')
+    tf('init')
+    main.write_text(pinned_config)
+    tf('plan', '-detailed-exitcode', '-out=pinned.tfplan', code=2)
+    changes = json.loads(tf('show', '-json', 'pinned.tfplan'))['resource_changes']
+    assert next(c['change'] for c in changes if c['address'] == ADDRESS)['after']['workspace_id'] == admin
+
+    # Each rejected run must fail at Configure, before any request reaches the other workspace.
+    tf('plan', '-detailed-exitcode', token='fixture-other', code=1, error='Bonez workspace mismatch')
+    tf('apply', 'pinned.tfplan', token='fixture-other', code=1, error='Bonez workspace mismatch')
+    assert app.other_skill_requests == 0 and not app.other_rows and not app.other_rigs.requests
+    assert NAME not in app.rows
+
+    main.write_text(original)
+    tf('plan', '-detailed-exitcode', env=dict(BONEZ_WORKSPACE_ID=other), code=1, error='Bonez workspace mismatch')
+    main.write_text(pinned_config)
+    tf('plan', '-detailed-exitcode', env=dict(BONEZ_WORKSPACE_ID=other), code=2)
+    tf('plan', '-detailed-exitcode', token='invalid', code=1, error='HTTP 401')
+    assert app.other_skill_requests == 0 and not app.other_rows and NAME not in app.rows
+    print('ok: provider workspace_id pins and verifies the token workspace before any request, argument wins over environment')
 
 
 def check_migration(app, tf, module, mirror, kind):

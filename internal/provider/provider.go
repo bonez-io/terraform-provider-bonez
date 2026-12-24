@@ -7,6 +7,7 @@ import (
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -37,11 +38,20 @@ func onlyRenamedURLSet(configured types.String) bool {
 		strings.TrimSpace(os.Getenv("BONEZ_URL")) != ""
 }
 
-func resolveToken(configured types.String) string {
-	if token := strings.TrimSpace(configured.ValueString()); token != "" {
-		return token
+// resolveSetting returns the configured value, else the environment variable, with blank values treated as unset.
+func resolveSetting(configured types.String, env string) string {
+	if value := strings.TrimSpace(configured.ValueString()); value != "" {
+		return value
 	}
-	return strings.TrimSpace(os.Getenv("BONEZ_TOKEN"))
+	return strings.TrimSpace(os.Getenv(env))
+}
+
+func resolveToken(configured types.String) string {
+	return resolveSetting(configured, "BONEZ_TOKEN")
+}
+
+func resolveWorkspaceID(configured types.String) string {
+	return resolveSetting(configured, "BONEZ_WORKSPACE_ID")
 }
 
 func (*bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -51,22 +61,24 @@ func (*bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, re
 
 func (*bonezProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"base_url": schema.StringAttribute{Optional: true, Description: "The base URL for the Bonez API. Defaults to `https://gateway.bonez.io`. Can also be set with the `BONEZ_BASE_URL` environment variable."},
-		"token":    schema.StringAttribute{Optional: true, Sensitive: true, Description: "Bearer token. Prefer BONEZ_TOKEN."},
+		"base_url":     schema.StringAttribute{Optional: true, Description: "The base URL for the Bonez API. Defaults to `https://gateway.bonez.io`. Can also be set with the `BONEZ_BASE_URL` environment variable."},
+		"token":        schema.StringAttribute{Optional: true, Sensitive: true, Description: "Bearer token. Prefer BONEZ_TOKEN."},
+		"workspace_id": schema.StringAttribute{Optional: true, Description: "ID of the workspace the token must select. Can also be set with the `BONEZ_WORKSPACE_ID` environment variable. The token chooses the workspace; this setting only checks it."},
 	}}
 }
 
 func (*bonezProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var config struct {
-		BaseURL types.String `tfsdk:"base_url"`
-		Token   types.String `tfsdk:"token"`
+		BaseURL     types.String `tfsdk:"base_url"`
+		Token       types.String `tfsdk:"token"`
+		WorkspaceID types.String `tfsdk:"workspace_id"`
 	}
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if config.BaseURL.IsUnknown() || config.Token.IsUnknown() {
-		resp.Diagnostics.AddError("Unknown Bonez configuration", "The base_url and token must be known before planning.")
+	if config.BaseURL.IsUnknown() || config.Token.IsUnknown() || config.WorkspaceID.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown Bonez configuration", "The base_url, token and workspace_id must be known before planning.")
 		return
 	}
 	if onlyRenamedURLSet(config.BaseURL) {
@@ -83,6 +95,13 @@ func (*bonezProvider) Configure(ctx context.Context, req provider.ConfigureReque
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid Bonez configuration", "Check base_url (or BONEZ_BASE_URL); it defaults to https://gateway.bonez.io: "+err.Error())
 		return
+	}
+	if id := resolveWorkspaceID(config.WorkspaceID); id != "" {
+		c.ExpectWorkspace(id)
+		if _, err := c.Workspace(ctx); err != nil {
+			workspaceAttributeError(&resp.Diagnostics, err, path.Root("workspace_id"))
+			return
+		}
 	}
 	resp.ResourceData = c
 	resp.DataSourceData = c

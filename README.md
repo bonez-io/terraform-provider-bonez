@@ -8,7 +8,7 @@ Create a branch with `git switch -c my-provider-change`. Run the tests below, ch
 
 ## Connect to a pilot workspace
 
-For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning. Return here in the same shell and run `export BONEZ_BASE_URL="$BONEZ_URL"`: the API checkout uses `BONEZ_URL`, which this provider does not read. Then build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
+For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning, then run `export BONEZ_WORKSPACE_ID=<confirmed ID>` (or set `workspace_id` in the provider block) so the provider rejects a token for any other workspace. Return here in the same shell and run `export BONEZ_BASE_URL="$BONEZ_URL"`: the API checkout uses `BONEZ_URL`, which this provider does not read. Then build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
 
 ## Run contributor tests
 
@@ -21,7 +21,7 @@ terraform fmt -check -recursive
 go vet ./...
 ```
 
-`check.py` overrides both Bonez environment variables with fixture settings. It runs the Go client tests, builds the plugin, and installs it through a temporary filesystem mirror. Terraform runs each example with separate local state. The fixture, mirror, plans and state disappear on exit. To run just the client tests: `python3 testkit/check.py go test -count=1 ./internal/client`.
+`check.py` overrides both Bonez environment variables with fixture settings and clears `BONEZ_WORKSPACE_ID`. It runs the Go client tests, builds the plugin, and installs it through a temporary filesystem mirror. Terraform runs each example with separate local state. The fixture, mirror, plans and state disappear on exit. To run just the client tests: `python3 testkit/check.py go test -count=1 ./internal/client`.
 
 ## Try a local import from scratch
 
@@ -71,13 +71,25 @@ Provider arguments `base_url` and sensitive `token` override the environment. Pr
 
 Plans and imports pin the authenticated `/workspace` ID. Refresh and apply verify that binding, including saved create, update and destroy plans. Skill and managed rig requests send `X-Bonez-Expected-Org` with the verified ID. A token for another workspace fails the operation; restore credentials for the original workspace and re-plan.
 
+To check the workspace in configuration, set the optional `workspace_id` argument or `BONEZ_WORKSPACE_ID`. The argument wins over the environment, and an empty or whitespace-only value counts as unset:
+
+```hcl
+provider "bonez" {
+  workspace_id = "your-workspace-id"
+}
+```
+
+The token still chooses the workspace; this setting only checks it. If the token selects a different workspace, configuration fails with "Bonez workspace mismatch" before any resource request. When unset, the provider keeps token-only behaviour.
+
+`BONEZ_WORKSPACE_ID` applies to every `bonez` provider block that does not set its own `workspace_id`. With aliases for several workspaces, set the argument in each block.
+
 ## Discover a workspace in one plan (A/C/D/J)
 
 [examples/discovery/main.tf](examples/discovery/main.tf) combines seven data sources into one `baseline` output. Replace the example selectors with exact names visible to the token. Run `terraform plan` in an initialized copy of the module to inspect the output. The provider only issues GETs for discovery. A loop lookup never starts a run.
 
 | Data source | Required selector | Computed fields |
 | --- | --- | --- |
-| `bonez_workspace` | None; selected by token | `id`, `slug` (the workspace name in this contract) |
+| `bonez_workspace` | None; selected by token (can be pinned with provider `workspace_id`) | `id`, `slug` (the workspace name in this contract) |
 | `bonez_agent` | `handle` | `display_name`, `version` |
 | `bonez_loop` | `name` | `state`, `revision` (`null` when unpublished) |
 | `bonez_rig` | `name` | `id`, `builtin`, `ready` |

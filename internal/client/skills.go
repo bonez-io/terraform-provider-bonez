@@ -16,6 +16,7 @@ import (
 type Client struct {
 	origin, token string
 	http          *http.Client
+	expectedID    string
 }
 
 type Spec struct {
@@ -51,7 +52,13 @@ func New(origin, token string) (*Client, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
 		return nil, fmt.Errorf("HTTPS required outside loopback")
 	}
-	return &Client{strings.TrimSuffix(origin, "/"), token, &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{origin: strings.TrimSuffix(origin, "/"), token: token, http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// ExpectWorkspace makes Workspace fail with ErrWorkspaceMismatch unless the token selects id.
+// Call it before the client is shared.
+func (c *Client) ExpectWorkspace(id string) {
+	c.expectedID = id
 }
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
