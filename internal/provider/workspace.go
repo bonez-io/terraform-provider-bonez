@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 // Replacing a key normally destroys the old object before the conditional create.
@@ -50,7 +51,7 @@ func (r *workspaceResource) Configure(_ context.Context, req resource.ConfigureR
 	r.client = c
 }
 
-// authError reports a failed credential exchange, renewal or workspace match and returns false for other errors.
+// authError reports a failed credential exchange, renewal or organization match and returns false for other errors.
 func authError(diags *diag.Diagnostics, err error) bool {
 	var token *client.TokenError
 	var renewal *client.RenewalError
@@ -60,7 +61,7 @@ func authError(diags *diag.Diagnostics, err error) bool {
 		case http.StatusUnauthorized:
 			diags.AddError("Cannot authenticate to Bonez", "The gateway rejected the client ID and secret pair. Check that they match, that the secret is not revoked, and that base_url is the issuing gateway.")
 		case http.StatusBadRequest:
-			diags.AddError("Cannot authenticate to Bonez", "The gateway refused to issue a token. Check that the workspace is active and enabled for the workspace API, and that the account has the workspace.read or workspace.terraform grant.")
+			diags.AddError("Cannot authenticate to Bonez", "The gateway refused to issue a token. Check that the organization is active and enabled for the workspace API, and that the account has the workspace.read or workspace.terraform grant.")
 		case 0, http.StatusTooManyRequests:
 			diags.AddError("Cannot authenticate to Bonez", "The gateway did not issue a token. Try again.")
 		case http.StatusOK:
@@ -72,12 +73,12 @@ func authError(diags *diag.Diagnostics, err error) bool {
 			}
 			diags.AddError("Cannot authenticate to Bonez", "Check base_url (or BONEZ_BASE_URL); this gateway may not serve client credentials.")
 		}
-	case errors.Is(err, client.ErrWorkspaceMismatch):
-		diags.AddError("Bonez workspace mismatch", "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID) in the provider configuration.")
-	case errors.Is(err, client.ErrWorkspaceChanged):
-		diags.AddError("Bonez workspace changed", "The renewed token selects a different workspace than the first token. Restore the original credentials and make a fresh plan.")
+	case errors.Is(err, client.ErrOrganizationMismatch):
+		diags.AddError("Bonez organization mismatch", "The token selects a different organization than organization_id (or BONEZ_ORGANIZATION_ID) in the provider configuration.")
+	case errors.Is(err, client.ErrOrganizationChanged):
+		diags.AddError("Bonez organization changed", "The renewed token selects a different organization than the first token. Restore the original credentials and make a fresh plan.")
 	case errors.As(err, &renewal):
-		detail := "Authentication or the workspace check failed, so the request was not accepted. Check the provider credentials and workspace, then try again."
+		detail := "Authentication or the workspace check failed, so the request was not accepted. Check the provider credentials and organization, then try again."
 		var problem *client.APIError
 		if errors.As(renewal, &problem) {
 			// The status belongs to the workspace check, not to the request that needed the token.
@@ -111,32 +112,32 @@ func workspaceError(diags *diag.Diagnostics, err error) {
 			detail += " Service accounts need the workspace.read or workspace.terraform grant."
 		}
 	}
-	diags.AddError("Cannot verify Bonez workspace", detail)
+	diags.AddError("Cannot verify Bonez organization", detail)
 }
 
-// workspaceAttributeError is workspaceError with a mismatch attributed to p.
-func workspaceAttributeError(diags *diag.Diagnostics, err error, p path.Path) {
-	if errors.Is(err, client.ErrWorkspaceMismatch) {
-		diags.AddAttributeError(p, "Bonez workspace mismatch", "The token selects a different workspace than workspace_id (or BONEZ_WORKSPACE_ID). Use a token for that workspace or correct the setting.")
+// organizationAttributeError is workspaceError with a mismatch attributed to p.
+func organizationAttributeError(diags *diag.Diagnostics, err error, p path.Path) {
+	if errors.Is(err, client.ErrOrganizationMismatch) {
+		diags.AddAttributeError(p, "Bonez organization mismatch", "The token selects a different organization than organization_id (or BONEZ_ORGANIZATION_ID). Use a token for that organization or correct the setting.")
 		return
 	}
 	workspaceError(diags, err)
 }
 
-// Only a new plan, import or data lookup may start without a workspace binding.
-func boundWorkspace(ctx context.Context, c *client.Client, diags *diag.Diagnostics, expected ...types.String) *client.BoundClient {
-	bound, err := c.BindWorkspace(ctx)
+// Only a new plan, import or data lookup may start without an organization binding.
+func boundOrganization(ctx context.Context, c *client.Client, diags *diag.Diagnostics, expected ...types.String) *client.BoundClient {
+	bound, err := c.BindOrganization(ctx)
 	if err != nil {
 		workspaceError(diags, err)
 		return nil
 	}
 	for _, id := range expected {
 		if id.ValueString() == "" {
-			diags.AddError("Missing Bonez workspace binding", "Verify the workspace and reimport the resource before making changes.")
+			diags.AddError("Missing Bonez organization binding", "Set organization_id to the owning organization, confirm the identity, then run terraform state rm and import again.")
 			return nil
 		}
-		if id.ValueString() != bound.WorkspaceID {
-			diags.AddError("Bonez workspace changed", "The credential selects a different workspace than the plan or state. Restore the original workspace credentials and make a fresh plan.")
+		if id.ValueString() != bound.OrganizationID {
+			diags.AddError("Bonez organization changed", "The credential selects a different organization than the plan or state. Restore the original organization credentials and make a fresh plan.")
 			return nil
 		}
 	}
@@ -144,33 +145,50 @@ func boundWorkspace(ctx context.Context, c *client.Client, diags *diag.Diagnosti
 }
 
 func (r *workspaceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	r.planWorkspace(ctx, req, resp)
+	r.planOrganization(ctx, req, resp)
 }
 
-func (r *workspaceResource) planWorkspace(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) *client.BoundClient {
+func (r *workspaceResource) planOrganization(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) *client.BoundClient {
 	// Pin even creates, which have no prior state to check when applying a saved plan.
 	var expected []types.String
 	if !req.State.Raw.IsNull() {
 		var prior types.String
-		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("workspace_id"), &prior)...)
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("organization_id"), &prior)...)
 		if resp.Diagnostics.HasError() {
 			return nil
 		}
 		expected = append(expected, prior)
 	}
-	bound := boundWorkspace(ctx, r.client, &resp.Diagnostics, expected...)
+	bound := boundOrganization(ctx, r.client, &resp.Diagnostics, expected...)
 	if bound == nil || req.Plan.Raw.IsNull() {
 		return nil
 	}
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("workspace_id"), bound.WorkspaceID)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("organization_id"), bound.OrganizationID)...)
 	return bound
 }
 
 func (r *workspaceResource) importBinding(ctx context.Context, key path.Path, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	bound := boundWorkspace(ctx, r.client, &resp.Diagnostics)
+	bound := boundOrganization(ctx, r.client, &resp.Diagnostics)
 	if bound == nil {
 		return
 	}
 	resource.ImportStatePassthroughID(ctx, key, req, resp)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("workspace_id"), bound.WorkspaceID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("organization_id"), bound.OrganizationID)...)
+}
+
+// upgradeOrganization moves the version 0 workspace_id binding to organization_id and keeps every other value.
+// A missing binding stays null: the current token must never fill it, or old state could bind to the wrong organization.
+func upgradeOrganization(ctx context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+	if req.State.Raw.IsNull() {
+		resp.State.Raw = tftypes.NewValue(resp.State.Schema.Type().TerraformType(ctx), nil)
+		return
+	}
+	var attrs map[string]tftypes.Value
+	if err := req.State.Raw.As(&attrs); err != nil {
+		resp.Diagnostics.AddError("Cannot upgrade Bonez state", "The saved state has an unexpected shape. Refresh with the previous provider version or reimport the resource.")
+		return
+	}
+	attrs["organization_id"] = attrs["workspace_id"]
+	delete(attrs, "workspace_id")
+	resp.State.Raw = tftypes.NewValue(resp.State.Schema.Type().TerraformType(ctx), attrs)
 }

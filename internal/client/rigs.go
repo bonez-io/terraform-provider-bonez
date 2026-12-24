@@ -60,7 +60,7 @@ func (c *BoundClient) rig(ctx context.Context, method, id, spec, etag string, cr
 	if err != nil {
 		return detail, err
 	}
-	req.Header.Set("X-Bonez-Expected-Org", c.WorkspaceID)
+	req.Header.Set("X-Bonez-Expected-Org", c.OrganizationID)
 	if spec != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}

@@ -19,24 +19,24 @@ import (
 )
 
 type skillModel struct {
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	Body        types.String `tfsdk:"body"`
-	ID          types.String `tfsdk:"id"`
-	WorkspaceID types.String `tfsdk:"workspace_id"`
-	Revision    types.Int64  `tfsdk:"revision"`
-	ETag        types.String `tfsdk:"etag"`
-	ReadOnly    types.Bool   `tfsdk:"read_only"`
+	Name           types.String `tfsdk:"name"`
+	Description    types.String `tfsdk:"description"`
+	Body           types.String `tfsdk:"body"`
+	ID             types.String `tfsdk:"id"`
+	OrganizationID types.String `tfsdk:"organization_id"`
+	Revision       types.Int64  `tfsdk:"revision"`
+	ETag           types.String `tfsdk:"etag"`
+	ReadOnly       types.Bool   `tfsdk:"read_only"`
 }
 
 func (s skillModel) spec() client.Spec {
 	return client.Spec{Description: s.Description.ValueString(), Body: s.Body.ValueString()}
 }
 
-func skillState(workspaceID string, s client.Skill) skillModel {
+func skillState(organizationID string, s client.Skill) skillModel {
 	return skillModel{
-		WorkspaceID: types.StringValue(workspaceID),
-		Name:        types.StringValue(s.Name), Description: types.StringValue(s.Spec.Description),
+		OrganizationID: types.StringValue(organizationID),
+		Name:           types.StringValue(s.Name), Description: types.StringValue(s.Spec.Description),
 		Body: types.StringValue(s.Spec.Body), ID: types.StringValue(s.ID),
 		Revision: types.Int64Value(s.Revision), ETag: types.StringValue(s.ETag), ReadOnly: types.BoolValue(s.ReadOnly),
 	}
@@ -84,9 +84,9 @@ func skillError(diags *diag.Diagnostics, operation string, err error) {
 		detail = fmt.Sprintf("Workspace API: HTTP %d. ", problem.Status)
 		switch problem.Status {
 		case http.StatusUnauthorized:
-			detail += "Check the workspace token and its permissions."
+			detail += "Check the token and its permissions."
 		case http.StatusForbidden:
-			detail += "Check the workspace token and its permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
+			detail += "Check the token and its permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
 		case http.StatusNotFound:
 			if skillNotFound(err) {
 				detail += "Skill not found."

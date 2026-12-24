@@ -76,7 +76,7 @@ def check_provider(app, env):
 
         tf('init')
         tf('validate')
-        assert plan()['after']['workspace_id'] == 'ws-123'
+        assert plan()['after']['organization_id'] == 'ws-123'
         tf('apply', 'change.tfplan', token='fixture-other', code=1)
         assert not app.other_rows and NAME not in app.rows and app.other_skill_requests == 0
         tf('apply', '-auto-approve')
@@ -84,7 +84,7 @@ def check_provider(app, env):
         saved = state()
         first = saved[ADDRESS]
         assert first == saved['data.bonez_skill.saved'] and first['revision'] == 1
-        assert first['workspace_id'] == 'ws-123'
+        assert first['organization_id'] == 'ws-123'
 
         body = module / 'review.md'
         body.write_text('Review the rollout plan.')
@@ -166,6 +166,10 @@ def check_provider(app, env):
         for kind in ('skill', 'rig'):
             module_copy = copy_example(kind, work / f'import-{kind}')
             check_migration(app, partial(tf, cwd=module_copy), module_copy, mirror, kind)
+        for kind in ('skill', 'rig'):
+            seed_examples(app)
+            module_upgrade = copy_example(kind, work / f'upgrade-{kind}')
+            check_upgrade(app, partial(tf, cwd=module_upgrade), module_upgrade, kind)
 
 
 CREDENTIALS_HEADER = """terraform {
@@ -189,7 +193,7 @@ provider "bonez" {
   client_id     = var.bonez_client_id
   client_secret = var.bonez_client_secret
 
-  workspace_id = "@WORKSPACE@"
+  organization_id = "@WORKSPACE@"
 }
 """
 
@@ -295,8 +299,8 @@ def check_client_credentials(app, work, tf):
 
     plan('-destroy')
     set_pair(other_id, other_secret)
-    run('apply', 'creds.tfplan', code=1, error='Bonez workspace mismatch')
-    run('plan', '-detailed-exitcode', code=1, error='Bonez workspace mismatch')
+    run('apply', 'creds.tfplan', code=1, error='Bonez organization mismatch')
+    run('plan', '-detailed-exitcode', code=1, error='Bonez organization mismatch')
     assert app.other_skill_requests == 0 and not app.other_rows and 'creds-a' in app.rows
     set_pair(admin_id, admin_secret)
     print('ok: client credentials for another workspace fail at Configure and write nothing')
@@ -304,7 +308,8 @@ def check_client_credentials(app, work, tf):
     set_pair(admin_id, 'wrong-secret')
     run('plan', '-detailed-exitcode', code=1, error='rejected the client ID and secret pair')
     set_pair(reader_id, reader_secret)
-    run('destroy', '-auto-approve', code=1, error='Writes need a terraform key')
+    out = run('destroy', '-auto-approve', '-no-color', code=1, error='HTTP 403')
+    assert 'Writes need a terraform key' in ' '.join(out.replace('\u2502', ' ').split())
     assert 'creds-a' in app.rows
     set_pair(admin_id, admin_secret)
     app.token_fault = '503'
@@ -325,26 +330,26 @@ def check_provider_workspace(app, work, tf):
     admin = app.pages['workspace', None]['id']
     other = app.other_workspace['id']
     assert f'provider "bonez" {{}}' in original
-    pinned_config = original.replace('provider "bonez" {}', f'provider "bonez" {{\n  workspace_id = "{admin}"\n}}')
+    pinned_config = original.replace('provider "bonez" {}', f'provider "bonez" {{\n  organization_id = "{admin}"\n}}')
     tf('init')
     main.write_text(pinned_config)
     tf('plan', '-detailed-exitcode', '-out=pinned.tfplan', code=2)
     changes = json.loads(tf('show', '-json', 'pinned.tfplan'))['resource_changes']
-    assert next(c['change'] for c in changes if c['address'] == ADDRESS)['after']['workspace_id'] == admin
+    assert next(c['change'] for c in changes if c['address'] == ADDRESS)['after']['organization_id'] == admin
 
     # Each rejected run must fail at Configure, before any request reaches the other workspace.
-    tf('plan', '-detailed-exitcode', token='fixture-other', code=1, error='Bonez workspace mismatch')
-    tf('apply', 'pinned.tfplan', token='fixture-other', code=1, error='Bonez workspace mismatch')
+    tf('plan', '-detailed-exitcode', token='fixture-other', code=1, error='Bonez organization mismatch')
+    tf('apply', 'pinned.tfplan', token='fixture-other', code=1, error='Bonez organization mismatch')
     assert app.other_skill_requests == 0 and not app.other_rows and not app.other_rigs.requests
     assert NAME not in app.rows
 
     main.write_text(original)
-    tf('plan', '-detailed-exitcode', env=dict(BONEZ_WORKSPACE_ID=other), code=1, error='Bonez workspace mismatch')
+    tf('plan', '-detailed-exitcode', env=dict(BONEZ_ORGANIZATION_ID=other), code=1, error='Bonez organization mismatch')
     main.write_text(pinned_config)
-    tf('plan', '-detailed-exitcode', env=dict(BONEZ_WORKSPACE_ID=other), code=2)
+    tf('plan', '-detailed-exitcode', env=dict(BONEZ_ORGANIZATION_ID=other), code=2)
     tf('plan', '-detailed-exitcode', token='invalid', code=1, error='HTTP 401')
     assert app.other_skill_requests == 0 and not app.other_rows and NAME not in app.rows
-    print('ok: provider workspace_id pins and verifies the token workspace before any request, argument wins over environment')
+    print('ok: provider organization_id pins and verifies the token workspace before any request, argument wins over environment')
 
 
 def check_migration(app, tf, module, mirror, kind):
@@ -400,6 +405,39 @@ def check_migration(app, tf, module, mirror, kind):
     print(f'ok: {kind} seeded import, immutable identifier (occupied, free, unknown), raced create and staged migration')
 
 
+def check_upgrade(app, tf, module, kind):
+    # Version 0 state pinned the binding as workspace_id. Terraform upgrades it on refresh.
+    key = NAME if kind == 'skill' else 'review-rig'
+    address = f'bonez_{kind}.review'
+    tf('init')
+    tf('import', address, key)
+    tf('plan', '-detailed-exitcode')
+
+    def downgrade(keep):
+        path = module / 'terraform.tfstate'
+        document = json.loads(path.read_text())
+        for resource in document['resources']:
+            if resource['mode'] != 'managed':
+                continue
+            for instance in resource['instances']:
+                attributes = instance['attributes']
+                if 'organization_id' in attributes:
+                    attributes['workspace_id'] = attributes.pop('organization_id')
+                if not keep:
+                    del attributes['workspace_id']
+                instance['schema_version'] = 0
+        path.write_text(json.dumps(document))
+
+    downgrade(keep=True)
+    tf('plan', '-detailed-exitcode')
+    tf('plan', '-detailed-exitcode', token='fixture-other', code=1, error='Bonez organization changed')
+    assert app.other_skill_requests == 0 and not app.other_rows and not app.other_rigs.requests
+
+    downgrade(keep=False)
+    tf('plan', '-detailed-exitcode', code=1, error='Missing Bonez organization binding')
+    print(f'ok: {kind} version 0 state upgrades its binding, and a missing binding fails before any write')
+
+
 def check_rig_schema(app):
     # Verify both endpoints, including direct writes that never went through plan.
     main = dict(model='fixture/primary')
@@ -453,17 +491,17 @@ def check_rig(app, module, tf):
     tf('plan', code=1, error='HTTP 422')
     main.write_text(original)
     create = plan()
-    assert create['after']['workspace_id'] == 'ws-123' and create['actions'] == ['create']
+    assert create['after']['organization_id'] == 'ws-123' and create['actions'] == ['create']
     assert rigs.requests == ['POST', 'POST'] and key not in rigs.rows
     check_rig_schema(app)
     tf('apply', 'rig.tfplan')
     first = state()
     assert first['rig_id'] == key and first['ready'] and first['blocked_models'] == []
     tf('plan', '-detailed-exitcode')
-    tf('plan', token='fixture-other', code=1, error='Bonez workspace changed')
+    tf('plan', token='fixture-other', code=1, error='Bonez organization changed')
     main.write_text(original.replace('fixture/primary', 'fixture/secondary'))
     assert plan()['actions'] == ['update']
-    tf('apply', 'rig.tfplan', token='fixture-other', code=1, error='Bonez workspace changed')
+    tf('apply', 'rig.tfplan', token='fixture-other', code=1, error='Bonez organization changed')
     assert not app.other_rigs.requests and state() == first
     plan()
     rigs.config_version += 1  # unrelated Settings edit expires the planned ETag
@@ -480,7 +518,7 @@ def check_rig(app, module, tf):
     tf('import', address, 'default', code=1, error='Read-only Bonez rig')
     tf('apply', '-auto-approve', code=1, error='HTTP 409')
     tf('import', address, key)
-    assert state()['etag'] == updated['etag'] and state()['workspace_id'] == 'ws-123'
+    assert state()['etag'] == updated['etag'] and state()['organization_id'] == 'ws-123'
     tf('plan', '-detailed-exitcode')  # import includes expanded defaults and different JSON ordering
     rigs.rows[key]['spec']['name'] = 'Changed outside Terraform'
     rigs.config_version += 1
@@ -509,15 +547,15 @@ def check_rig(app, module, tf):
 
 
 def check_workspace_binding(app, tf, plan, state, body, prior):
-    tf('plan', token='fixture-other', code=1, error='Bonez workspace changed')
+    tf('plan', token='fixture-other', code=1, error='Bonez organization changed')
     assert state()[ADDRESS] == prior
     body.write_text('Do not apply in another workspace.')
     plan()
-    tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Bonez workspace changed')
+    tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Bonez organization changed')
     assert state()[ADDRESS] == prior
     body.write_text(prior['body'])
     plan('-destroy')
-    tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Bonez workspace changed')
+    tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Bonez organization changed')
     assert state()[ADDRESS] == prior and app.other_skill_requests == 0
     assert not app.other_rows and app.rows[NAME]['spec']['body'] == prior['body']
 

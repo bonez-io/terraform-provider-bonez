@@ -25,16 +25,17 @@ var _ resource.ResourceWithConfigure = &rigResource{}
 var _ resource.ResourceWithModifyPlan = &rigResource{}
 var _ resource.ResourceWithImportState = &rigResource{}
 var _ resource.ResourceWithValidateConfig = &rigResource{}
+var _ resource.ResourceWithUpgradeState = &rigResource{}
 
 type rigResource struct{ workspaceResource }
 
 type rigModel struct {
-	ID            types.String `tfsdk:"rig_id"`
-	Spec          types.String `tfsdk:"spec_json"`
-	WorkspaceID   types.String `tfsdk:"workspace_id"`
-	ETag          types.String `tfsdk:"etag"`
-	Ready         types.Bool   `tfsdk:"ready"`
-	BlockedModels types.List   `tfsdk:"blocked_models"`
+	ID             types.String `tfsdk:"rig_id"`
+	Spec           types.String `tfsdk:"spec_json"`
+	OrganizationID types.String `tfsdk:"organization_id"`
+	ETag           types.String `tfsdk:"etag"`
+	Ready          types.Bool   `tfsdk:"ready"`
+	BlockedModels  types.List   `tfsdk:"blocked_models"`
 }
 
 func (*rigResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -42,8 +43,26 @@ func (*rigResource) Metadata(_ context.Context, req resource.MetadataRequest, re
 }
 
 func (*rigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{Description: "A workspace-owned model rig, imported by rig ID.", Attributes: map[string]schema.Attribute{
-		"rig_id":         schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{immutableKey{}}},
+	resp.Schema = schema.Schema{Version: 1, Description: "An organization-owned model rig, imported by rig ID.", Attributes: map[string]schema.Attribute{
+		"rig_id":          schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{immutableKey{}}},
+		"spec_json":       schema.StringAttribute{Required: true, Description: "RigSpec object encoded with jsonencode()."},
+		"organization_id": schema.StringAttribute{Computed: true, Description: "Organization ID pinned at plan or import."},
+		"etag":            schema.StringAttribute{Computed: true},
+		"ready":           schema.BoolAttribute{Computed: true},
+		"blocked_models":  schema.ListAttribute{Computed: true, ElementType: types.StringType},
+	}}
+}
+
+const rigIDHelp = "Use the rig ID (1–63 lowercase letters or digits, with single hyphens between groups)."
+
+func (*rigResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {PriorSchema: rigSchemaV0(), StateUpgrader: upgradeOrganization}}
+}
+
+// rigSchemaV0 is the frozen version 0 shape. Validators and plan modifiers do not affect how saved state is decoded, so they are omitted.
+func rigSchemaV0() *schema.Schema {
+	return &schema.Schema{Attributes: map[string]schema.Attribute{
+		"rig_id":         schema.StringAttribute{Required: true},
 		"spec_json":      schema.StringAttribute{Required: true, Description: "RigSpec object encoded with jsonencode()."},
 		"workspace_id":   schema.StringAttribute{Computed: true},
 		"etag":           schema.StringAttribute{Computed: true},
@@ -51,8 +70,6 @@ func (*rigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *re
 		"blocked_models": schema.ListAttribute{Computed: true, ElementType: types.StringType},
 	}}
 }
-
-const rigIDHelp = "Use the rig ID (1–63 lowercase letters or digits, with single hyphens between groups)."
 
 func (*rigResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config rigModel
@@ -101,7 +118,7 @@ func normalizedRig(raw string) map[string]any {
 }
 
 func (r *rigResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	api := r.planWorkspace(ctx, req, resp)
+	api := r.planOrganization(ctx, req, resp)
 	if api == nil || resp.Diagnostics.HasError() {
 		return
 	}
@@ -146,7 +163,7 @@ func saveRig(ctx context.Context, state *tfsdk.State, diags *diag.Diagnostics, m
 	}
 	remote := normalizedRig(string(detail.Spec))
 	if remote == nil {
-		diags.AddError("Invalid rig response", "The workspace returned an invalid rig specification. Refresh before retrying.")
+		diags.AddError("Invalid rig response", "The API returned an invalid rig specification. Refresh before retrying.")
 		return
 	}
 	if !reflect.DeepEqual(normalizedRig(model.Spec.ValueString()), remote) {
@@ -166,7 +183,7 @@ func (r *rigResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	api := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
+	api := boundOrganization(ctx, r.client, &resp.Diagnostics, prior.OrganizationID)
 	if api == nil {
 		return
 	}
@@ -188,7 +205,7 @@ func (r *rigResource) Create(ctx context.Context, req resource.CreateRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	api := boundWorkspace(ctx, r.client, &resp.Diagnostics, plan.WorkspaceID)
+	api := boundOrganization(ctx, r.client, &resp.Diagnostics, plan.OrganizationID)
 	if api == nil {
 		return
 	}
@@ -207,7 +224,7 @@ func (r *rigResource) Update(ctx context.Context, req resource.UpdateRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	api := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID, plan.WorkspaceID)
+	api := boundOrganization(ctx, r.client, &resp.Diagnostics, prior.OrganizationID, plan.OrganizationID)
 	if api == nil {
 		return
 	}
@@ -225,7 +242,7 @@ func (r *rigResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	api := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
+	api := boundOrganization(ctx, r.client, &resp.Diagnostics, prior.OrganizationID)
 	if api == nil {
 		return
 	}
@@ -251,11 +268,11 @@ func rigError(diags *diag.Diagnostics, operation string, err error) {
 		case http.StatusConflict, http.StatusPreconditionFailed:
 			detail += "Check rig ownership, existing references and concurrent settings changes. Make a fresh plan; do not force the write."
 		case http.StatusUnprocessableEntity:
-			detail += "Check the rig specification and workspace model routes."
+			detail += "Check the rig specification and model routes."
 		case http.StatusUnauthorized:
-			detail += "Check the workspace token and permissions."
+			detail += "Check the token and permissions."
 		case http.StatusForbidden:
-			detail += "Check the workspace token and permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
+			detail += "Check the token and permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
 		default:
 			detail += "Refresh and reconcile before retrying."
 		}

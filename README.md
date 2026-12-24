@@ -8,7 +8,7 @@ Create a branch with `git switch -c my-provider-change`. Run the tests below, ch
 
 ## Connect to a pilot workspace
 
-For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning, then run `export BONEZ_WORKSPACE_ID=<confirmed ID>` (or set `workspace_id` in the provider block) so the provider rejects a token for any other workspace. Return here in the same shell and run `export BONEZ_BASE_URL="$BONEZ_URL"`: the API checkout uses `BONEZ_URL`, which this provider does not read. Then build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
+For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning, then run `export BONEZ_ORGANIZATION_ID="${BONEZ_EXPECTED_ORG:?set the confirmed organization ID}"` (or set `organization_id` in the provider block) so the provider rejects a token for any other organization. Return here in the same shell and run `export BONEZ_BASE_URL="$BONEZ_URL"`: the API checkout uses `BONEZ_URL`, which this provider does not read. Then build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
 
 ## Run contributor tests
 
@@ -21,7 +21,7 @@ terraform fmt -check -recursive
 go vet ./...
 ```
 
-`check.py` overrides both Bonez environment variables with fixture settings, clears `BONEZ_WORKSPACE_ID`, and removes `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` from the inherited environment. Its client credential checks use their own synthetic service accounts. It runs the Go client tests, builds the plugin, and installs it through a temporary filesystem mirror. Terraform runs each example with separate local state. The fixture, mirror, plans and state disappear on exit. To run just the client tests: `python3 testkit/check.py go test -count=1 ./internal/client`.
+`check.py` overrides both Bonez environment variables with fixture settings, clears `BONEZ_WORKSPACE_ID` and `BONEZ_ORGANIZATION_ID`, and removes `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` from the inherited environment. Its client credential checks use their own synthetic service accounts. It runs the Go client tests, builds the plugin, and installs it through a temporary filesystem mirror. Terraform runs each example with separate local state. The fixture, mirror, plans and state disappear on exit. To run just the client tests: `python3 testkit/check.py go test -count=1 ./internal/client`.
 
 ## Try a local import from scratch
 
@@ -39,9 +39,9 @@ python3 testkit/server.py 8787 --seed
 go mod download
 work=$(mktemp -d)
 platform="$(go env GOOS)_$(go env GOARCH)"
-plugin="$work/mirror/registry.terraform.io/bonez-io/bonez/0.0.1/$platform"
+plugin="$work/mirror/registry.terraform.io/bonez-io/bonez/0.0.3/$platform"
 mkdir -p "$plugin" "$work/skill" "$work/rig"
-GOPROXY=off go build -o "$plugin/terraform-provider-bonez_v0.0.1" .
+GOPROXY=off go build -o "$plugin/terraform-provider-bonez_v0.0.3" .
 cp examples/skill/main.tf examples/skill/review.md "$work/skill/"
 cp examples/rig/main.tf "$work/rig/"
 export BONEZ_BASE_URL=http://127.0.0.1:8787 BONEZ_TOKEN=fixture-admin CHECKPOINT_DISABLE=1
@@ -69,19 +69,19 @@ An empty or whitespace-only `BONEZ_BASE_URL`, `token` or `BONEZ_TOKEN` counts as
 
 Provider arguments `base_url`, `token`, `client_id` and `client_secret` override the environment. Prefer the environment or ephemeral variables for `token` and `client_secret`, because explicit literals can appear in saved plans. Skill text and rig specifications are stored in Terraform state, so use synthetic content for development.
 
-Plans and imports pin the authenticated `/workspace` ID. Refresh and apply verify that binding, including saved create, update and destroy plans. Skill and managed rig requests send `X-Bonez-Expected-Org` with the verified ID. A token for another workspace fails the operation; restore credentials for the original workspace and re-plan.
+Plans and imports pin the organization ID returned by `/workspace`. Refresh and apply verify that binding, including saved create, update and destroy plans. Skill and managed rig requests send `X-Bonez-Expected-Org` with the verified ID. A token for another organization fails the operation; restore credentials for the original organization and re-plan.
 
-To check the workspace in configuration, set the optional `workspace_id` argument or `BONEZ_WORKSPACE_ID`. The argument wins over the environment, and an empty or whitespace-only value counts as unset:
+To check the organization in configuration, set the optional `organization_id` argument or `BONEZ_ORGANIZATION_ID`. The argument wins over the environment, and an empty or whitespace-only value counts as unset:
 
 ```hcl
 provider "bonez" {
-  workspace_id = "your-workspace-id"
+  organization_id = "org_example"
 }
 ```
 
-The credentials still choose the workspace; this setting only checks it. If they select a different workspace, configuration fails with "Bonez workspace mismatch" before any resource request. When unset, the provider accepts whichever workspace the credentials select.
+The credentials still choose the organization; this setting only checks it. If they select a different organization, configuration fails with "Bonez organization mismatch" before any resource request. When unset, the provider accepts whichever organization the credentials select.
 
-`BONEZ_WORKSPACE_ID` applies to every `bonez` provider block that does not set its own `workspace_id`. With aliases for several workspaces, set the argument in each block.
+`BONEZ_ORGANIZATION_ID` applies to every `bonez` provider block that does not set its own `organization_id`. With aliases for several organizations, set the argument in each block. If `BONEZ_WORKSPACE_ID` is set and no `organization_id` argument is set, configuration fails unless `BONEZ_ORGANIZATION_ID` has the same value, and no request is sent.
 
 ### Credential precedence
 
@@ -92,9 +92,9 @@ The provider block beats the environment. Within one level, a token beats a clie
 - With neither in the block, `BONEZ_TOKEN` selects a static token. Otherwise `BONEZ_CLIENT_ID` and `BONEZ_CLIENT_SECRET` select client credentials, and a missing half is an error.
 - Setting `token` together with `client_id` or `client_secret` in the block is an error. Setting no credentials at all is an error that names both options.
 
-A static token behaves as before. Client credentials exchange the pair at `POST /api/v1alpha1/oauth/token` (HTTP Basic, form body `grant_type=client_credentials`) for a bearer token that lasts about an hour. Configure always verifies the workspace when client credentials are used. Each new token is verified before it is published, against `workspace_id` when set and against the first token's workspace. The provider renews a token at `expires_in` minus the smaller of 5 minutes or 10%, measured from before the exchange was sent. Concurrent requests share one renewal.
+A static token behaves as before. Client credentials exchange the pair at `POST /api/v1alpha1/oauth/token` (HTTP Basic, form body `grant_type=client_credentials`) for a bearer token that lasts about an hour. Configure always verifies the organization when client credentials are used. Each new token is verified before it is published, against `organization_id` when set and against the first token's organization. The provider renews a token at `expires_in` minus the smaller of 5 minutes or 10%, measured from before the exchange was sent. Concurrent requests share one renewal.
 
-If a renewal fails before the token expires, the provider keeps using the unexpired token and tries again after at most 30 seconds (less for short lifetimes). It does not do this when the workspace changed, when a pinned `workspace_id` does not match, when the token route refuses the grant with 400 or 401, or when a request was rejected with 401. A workspace request that fails during renewal (other than a workspace mismatch or change), or a caller that gave up while waiting, is reported as "not accepted": the request was not sent or was rejected, so nothing was changed. Other failures keep their usual reporting.
+If a renewal fails before the token expires, the provider keeps using the unexpired token and tries again after at most 30 seconds (less for short lifetimes). It does not do this when the organization changed, when a pinned `organization_id` does not match, when the token route refuses the grant with 400 or 401, or when a request was rejected with 401. A workspace request that fails during renewal (other than an organization mismatch or change), or a caller that gave up while waiting, is reported as "not accepted": the request was not sent or was rejected, so nothing was changed. Other failures keep their usual reporting.
 
 If a workspace request gets a 401 with client credentials, the provider renews once and sends the identical request again, including its body and precondition headers. A second 401 is an error, and the token route is never retried. Timeouts, transport errors, 403, 409, 412, 429 and 5xx responses are not retried.
 
@@ -126,7 +126,7 @@ provider "bonez" {
   client_id     = var.bonez_client_id
   client_secret = var.bonez_client_secret
 
-  workspace_id = "your-workspace-id"
+  organization_id = "org_example"
 }
 ```
 
@@ -168,7 +168,7 @@ Rotate in this order, and never skip a step:
 
 | Data source | Required selector | Computed fields |
 | --- | --- | --- |
-| `bonez_workspace` | None; selected by token (can be pinned with provider `workspace_id`) | `id`, `slug` (the workspace name in this contract) |
+| `bonez_workspace` | None; selected by token (can be pinned with provider `organization_id`) | `id`, `slug` (the workspace name in this contract) |
 | `bonez_agent` | `handle` | `display_name`, `version` |
 | `bonez_loop` | `name` | `state`, `revision` (`null` when unpublished) |
 | `bonez_rig` | `name` | `id`, `builtin`, `ready` |
@@ -182,9 +182,9 @@ Each lookup requires one case-sensitive match. Agents and loops follow every `ne
 
 [examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, external edits, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
 
-The resource requires an immutable `name` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `description` (1–1,000 characters) and `body` (1–50,000). Trim both text fields; the example uses `trimspace(file(...))`. The data source takes only `name` and can read repository-managed skills such as `from-repo`. Both expose `workspace_id`, `id`, `revision`, `etag` and `read_only`.
+The resource requires an immutable `name` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `description` (1–1,000 characters) and `body` (1–50,000). Trim both text fields; the example uses `trimspace(file(...))`. The data source takes only `name` and can read repository-managed skills such as `from-repo`. Both expose `organization_id`, `id`, `revision`, `etag` and `read_only`.
 
-For older alpha state without `workspace_id`, verify the workspace and skill identity before removing the old state binding and importing again.
+For state without an `organization_id` binding, set `organization_id` in the provider block to the organization that owns the skill, so import fails if the token selects another one. Confirm the skill identity, then run `terraform state rm` and import again.
 
 To adopt a verified, writable skill in a configured module, import by **name**:
 
@@ -193,7 +193,7 @@ terraform import bonez_skill.review review-proposal
 terraform plan
 ```
 
-Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a name now points to a different ID, verify the workspace and replacement before using `terraform state rm bonez_skill.review` and importing again. Repository-owned skills must be edited in Git.
+Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a name now points to a different ID, verify the organization and replacement before using `terraform state rm bonez_skill.review` and importing again. Repository-owned skills must be edited in Git.
 
 ## Manage and import a rig
 
@@ -204,7 +204,7 @@ terraform import bonez_rig.review review-rig
 terraform plan
 ```
 
-The provider reads `/rigs/{rig_id}` and exposes `workspace_id`, `etag`, `ready` and `blocked_models`. For proposed changes, plan submits the specification to `POST /rigs/{rig_id}/validate` when inputs are known. This checks routes without writing or calling a model. JSON formatting, key order and omitted slot defaults do not cause drift. Array order matters.
+The provider reads `/rigs/{rig_id}` and exposes `organization_id`, `etag`, `ready` and `blocked_models`. For proposed changes, plan submits the specification to `POST /rigs/{rig_id}/validate` when inputs are known. This checks routes without writing or calling a model. JSON formatting, key order and omitted slot defaults do not cause drift. Array order matters.
 
 **Any organization settings write can expire the ETag**, including a change to another rig. An update or delete conflict requires a fresh plan, even when multiple rigs changed in one apply. Remove references before destroying a rig. Terraform never retries a failed write with a new tag. The public schema does not enumerate error codes: the [fixture](testkit/rigs.py) uses `404 rig_not_found` for confirmed absence; other 404s fail closed. Verify that code and model routing against a disposable hosted workspace before release.
 
@@ -217,6 +217,35 @@ For an existing resource, `name` (skill) or `rig_id` (rig) must be known and unc
 3. Only then remove the old block and run a **fresh** plan and apply to retire it. Rig creation changes the settings ETag, so the delete needs a new plan.
 
 The guard compares keys at the same resource address. Removing the old block and adding another in one apply, changing a `for_each` key, or explicitly forcing replacement can still schedule destruction. To rename only a Terraform address, keep the remote key and use a `moved` block.
+
+## Upgrade from 0.0.2
+
+Version 0.0.2 called the organization ID `workspace_id`. This release removes that name with no deprecation period. Follow these steps in order:
+
+1. Back up the state of every configuration that uses 0.0.2. The state upgrade is one-way: 0.0.2 cannot read state after this provider upgrades it.
+2. Install this release. The provider is built from source and is not in the Terraform Registry, so build the `0.0.3` mirror from the new checkout with the first six commands under Terminal 2 [above](#try-a-local-import-from-scratch). In each configuration, set the matching version constraint:
+
+   ```hcl
+   terraform {
+     required_providers {
+       bonez = {
+         source  = "bonez-io/bonez"
+         version = "0.0.3"
+       }
+     }
+   }
+   ```
+
+   Then, in the same shell, run this from the configuration's directory. `-upgrade` lets Terraform replace the version recorded in `.terraform.lock.hcl`:
+
+   ```sh
+   terraform init -upgrade -plugin-dir="$work/mirror"
+   ```
+
+3. Rename the provider argument `workspace_id` to `organization_id`, and rename the environment variable `BONEZ_WORKSPACE_ID` to `BONEZ_ORGANIZATION_ID`. Terraform rejects `workspace_id` as unsupported. The bonez-api auth.py still reads `BONEZ_EXPECTED_ORG` and does not read `BONEZ_ORGANIZATION_ID`, so if you set only `BONEZ_WORKSPACE_ID` for both tools, set both names: `BONEZ_ORGANIZATION_ID` for this provider and `BONEZ_EXPECTED_ORG` for bonez-api.
+4. Rename references such as `bonez_skill.review.workspace_id`, `data.bonez_skill.review.workspace_id` and `bonez_rig.review.workspace_id` to `organization_id`.
+5. Discard saved plans, because the old provider made them.
+6. Run a fresh plan. Saved skill and rig state upgrades automatically and keeps its binding. The provider never fills a missing binding from the current token. If a resource's binding is missing, set `organization_id` in the provider block to the organization that owns the resource, so import fails if the token selects another one. Confirm the skill or rig identity, then run `terraform state rm` for that resource and import it again.
 
 ## Extend the alpha
 
