@@ -71,26 +71,26 @@ func newClient(origin string) (*Client, error) {
 	return &Client{origin: strings.TrimSuffix(origin, "/"), http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-// ExpectWorkspace makes Workspace fail with ErrWorkspaceMismatch unless the token selects id.
+// ExpectOrganization makes Workspace fail with ErrOrganizationMismatch unless the token selects id.
 // Call it before the client is shared.
-func (c *Client) ExpectWorkspace(id string) {
+func (c *Client) ExpectOrganization(id string) {
 	c.expectedID = id
 }
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// BoundClient pins requests to the authenticated workspace without mutating the shared client.
+// BoundClient pins requests to the authenticated organization without mutating the shared client.
 type BoundClient struct {
-	client      *Client
-	WorkspaceID string
+	client         *Client
+	OrganizationID string
 }
 
-func (c *Client) BindWorkspace(ctx context.Context) (*BoundClient, error) {
+func (c *Client) BindOrganization(ctx context.Context) (*BoundClient, error) {
 	w, err := c.Workspace(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &BoundClient{client: c, WorkspaceID: w.ID}, nil
+	return &BoundClient{client: c, OrganizationID: w.ID}, nil
 }
 
 func (c *BoundClient) Get(ctx context.Context, name string) (Skill, error) {
@@ -122,7 +122,7 @@ func (c *BoundClient) call(ctx context.Context, method, name string, spec *Spec,
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set("X-Bonez-Expected-Org", c.WorkspaceID)
+	req.Header.Set("X-Bonez-Expected-Org", c.OrganizationID)
 	if spec != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

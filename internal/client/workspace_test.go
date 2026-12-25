@@ -27,7 +27,7 @@ func workspaceClient(t *testing.T, serverID, expected string) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.ExpectWorkspace(expected)
+	c.ExpectOrganization(expected)
 	return c
 }
 
@@ -37,8 +37,8 @@ func TestWorkspaceExpectation(t *testing.T) {
 		if err != nil || w.ID != "ws-456" {
 			t.Fatalf("Workspace() = %+v, %v", w, err)
 		}
-		if _, err := workspaceClient(t, "ws-456", "").BindWorkspace(context.Background()); err != nil {
-			t.Fatalf("BindWorkspace() error = %v", err)
+		if _, err := workspaceClient(t, "ws-456", "").BindOrganization(context.Background()); err != nil {
+			t.Fatalf("BindOrganization() error = %v", err)
 		}
 	})
 	t.Run("matching id passes", func(t *testing.T) {
@@ -46,17 +46,17 @@ func TestWorkspaceExpectation(t *testing.T) {
 		if _, err := c.Workspace(context.Background()); err != nil {
 			t.Fatalf("Workspace() error = %v", err)
 		}
-		if _, err := c.BindWorkspace(context.Background()); err != nil {
-			t.Fatalf("BindWorkspace() error = %v", err)
+		if _, err := c.BindOrganization(context.Background()); err != nil {
+			t.Fatalf("BindOrganization() error = %v", err)
 		}
 	})
 	t.Run("wrong id is a mismatch", func(t *testing.T) {
 		c := workspaceClient(t, "ws-123", "ws-456")
-		if _, err := c.Workspace(context.Background()); !errors.Is(err, ErrWorkspaceMismatch) {
-			t.Fatalf("Workspace() error = %v, want ErrWorkspaceMismatch", err)
+		if _, err := c.Workspace(context.Background()); !errors.Is(err, ErrOrganizationMismatch) {
+			t.Fatalf("Workspace() error = %v, want ErrOrganizationMismatch", err)
 		}
-		if _, err := c.BindWorkspace(context.Background()); !errors.Is(err, ErrWorkspaceMismatch) {
-			t.Fatalf("BindWorkspace() error = %v, want ErrWorkspaceMismatch", err)
+		if _, err := c.BindOrganization(context.Background()); !errors.Is(err, ErrOrganizationMismatch) {
+			t.Fatalf("BindOrganization() error = %v, want ErrOrganizationMismatch", err)
 		}
 	})
 }

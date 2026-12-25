@@ -42,6 +42,13 @@ func onlyRenamedURLSet(configured types.String) bool {
 		strings.TrimSpace(os.Getenv("BONEZ_URL")) != ""
 }
 
+// renamedWorkspaceConflict reports whether BONEZ_WORKSPACE_ID is set while organization_id is blank and BONEZ_ORGANIZATION_ID is unset or differs.
+// The old variable is not read, so ignoring it would send the token without the check the environment asked for.
+func renamedWorkspaceConflict(configured types.String) bool {
+	renamed := strings.TrimSpace(os.Getenv("BONEZ_WORKSPACE_ID"))
+	return configuredValue(configured) == "" && renamed != "" && renamed != strings.TrimSpace(os.Getenv("BONEZ_ORGANIZATION_ID"))
+}
+
 // resolveSetting returns the configured value, else the environment variable, with blank values treated as unset.
 func resolveSetting(configured types.String, env string) string {
 	if value := strings.TrimSpace(configured.ValueString()); value != "" {
@@ -100,8 +107,8 @@ func resolvePair(clientID, clientSecret types.String) (credentials, error) {
 	return creds, nil
 }
 
-func resolveWorkspaceID(configured types.String) string {
-	return resolveSetting(configured, "BONEZ_WORKSPACE_ID")
+func resolveOrganizationID(configured types.String) string {
+	return resolveSetting(configured, "BONEZ_ORGANIZATION_ID")
 }
 
 func (*bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -111,32 +118,36 @@ func (*bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, re
 
 func (*bonezProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"base_url":      schema.StringAttribute{Optional: true, Description: "The base URL for the Bonez API. Defaults to `https://gateway.bonez.io`. Can also be set with the `BONEZ_BASE_URL` environment variable."},
-		"token":         schema.StringAttribute{Optional: true, Sensitive: true, Description: "Bearer token. Can also be set with the `BONEZ_TOKEN` environment variable. Cannot be combined with client_id or client_secret."},
-		"client_id":     schema.StringAttribute{Optional: true, Description: "Service account ID (`svc_` followed by 32 lowercase hex digits) for client credentials. Can also be set with the `BONEZ_CLIENT_ID` environment variable."},
-		"client_secret": schema.StringAttribute{Optional: true, Sensitive: true, Description: "Service account secret for client credentials. Can also be set with the `BONEZ_CLIENT_SECRET` environment variable."},
-		"workspace_id":  schema.StringAttribute{Optional: true, Description: "ID of the workspace the token must select. Can also be set with the `BONEZ_WORKSPACE_ID` environment variable. The token chooses the workspace; this setting only checks it."},
+		"base_url":        schema.StringAttribute{Optional: true, Description: "The base URL for the Bonez API. Defaults to `https://gateway.bonez.io`. Can also be set with the `BONEZ_BASE_URL` environment variable."},
+		"token":           schema.StringAttribute{Optional: true, Sensitive: true, Description: "Bearer token. Can also be set with the `BONEZ_TOKEN` environment variable. Cannot be combined with client_id or client_secret."},
+		"client_id":       schema.StringAttribute{Optional: true, Description: "Service account ID (`svc_` followed by 32 lowercase hex digits) for client credentials. Can also be set with the `BONEZ_CLIENT_ID` environment variable."},
+		"client_secret":   schema.StringAttribute{Optional: true, Sensitive: true, Description: "Service account secret for client credentials. Can also be set with the `BONEZ_CLIENT_SECRET` environment variable."},
+		"organization_id": schema.StringAttribute{Optional: true, Description: "Organization ID the credentials must belong to, for example `org_example`. Can also be set with the `BONEZ_ORGANIZATION_ID` environment variable. The credentials choose the organization; this setting only checks it."},
 	}}
 }
 
 func (*bonezProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var config struct {
-		BaseURL      types.String `tfsdk:"base_url"`
-		Token        types.String `tfsdk:"token"`
-		ClientID     types.String `tfsdk:"client_id"`
-		ClientSecret types.String `tfsdk:"client_secret"`
-		WorkspaceID  types.String `tfsdk:"workspace_id"`
+		BaseURL        types.String `tfsdk:"base_url"`
+		Token          types.String `tfsdk:"token"`
+		ClientID       types.String `tfsdk:"client_id"`
+		ClientSecret   types.String `tfsdk:"client_secret"`
+		OrganizationID types.String `tfsdk:"organization_id"`
 	}
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if config.BaseURL.IsUnknown() || config.Token.IsUnknown() || config.ClientID.IsUnknown() || config.ClientSecret.IsUnknown() || config.WorkspaceID.IsUnknown() {
-		resp.Diagnostics.AddError("Unknown Bonez configuration", "The base_url, token, client_id, client_secret and workspace_id must be known before planning.")
+	if config.BaseURL.IsUnknown() || config.Token.IsUnknown() || config.ClientID.IsUnknown() || config.ClientSecret.IsUnknown() || config.OrganizationID.IsUnknown() {
+		resp.Diagnostics.AddError("Unknown Bonez configuration", "The base_url, token, client_id, client_secret and organization_id must be known before planning.")
 		return
 	}
 	if onlyRenamedURLSet(config.BaseURL) {
 		resp.Diagnostics.AddError("Invalid Bonez configuration", "BONEZ_URL was renamed to BONEZ_BASE_URL and is no longer read. Set BONEZ_BASE_URL or configure base_url, or unset BONEZ_URL to use "+defaultBaseURL+".")
+		return
+	}
+	if renamedWorkspaceConflict(config.OrganizationID) {
+		resp.Diagnostics.AddError("Invalid Bonez configuration", "BONEZ_WORKSPACE_ID was renamed to BONEZ_ORGANIZATION_ID. It is not used, and BONEZ_ORGANIZATION_ID is unset or differs. Set BONEZ_ORGANIZATION_ID to the intended organization or configure organization_id, then unset BONEZ_WORKSPACE_ID.")
 		return
 	}
 	origin := resolveBaseURL(config.BaseURL)
@@ -159,14 +170,14 @@ func (*bonezProvider) Configure(ctx context.Context, req provider.ConfigureReque
 		resp.Diagnostics.AddError("Invalid Bonez configuration", "Check base_url (or BONEZ_BASE_URL); it defaults to https://gateway.bonez.io: "+err.Error())
 		return
 	}
-	id := resolveWorkspaceID(config.WorkspaceID)
+	id := resolveOrganizationID(config.OrganizationID)
 	if id != "" {
-		c.ExpectWorkspace(id)
+		c.ExpectOrganization(id)
 	}
-	// Client credentials always verify the workspace, because no token has been seen yet.
+	// Client credentials always verify the organization, because no token has been seen yet.
 	if id != "" || creds.token == "" {
 		if _, err := c.Workspace(ctx); err != nil {
-			workspaceAttributeError(&resp.Diagnostics, err, path.Root("workspace_id"))
+			organizationAttributeError(&resp.Diagnostics, err, path.Root("organization_id"))
 			return
 		}
 	}
