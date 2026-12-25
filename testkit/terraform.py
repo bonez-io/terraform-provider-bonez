@@ -162,6 +162,10 @@ def check_provider(app, env):
         assert NAME not in app.rows and not tf('state', 'list').strip()
         print('ok: stale delete, identity guard, create conflict, reimport, missing resource and destroy')
 
+        for kind in ('skill', 'rig'):
+            lost = copy_example(kind, work / f'lost-{kind}')
+            check_lost_create(app, partial(tf, cwd=lost), kind)
+
         seed_examples(app)
         for kind in ('skill', 'rig'):
             module_copy = copy_example(kind, work / f'import-{kind}')
@@ -398,6 +402,114 @@ def check_migration(app, tf, module, mirror, kind):
     tf('plan', '-detailed-exitcode')
     tf('destroy', '-auto-approve')
     print(f'ok: {kind} seeded import, immutable identifier (occupied, free, unknown), raced create and staged migration')
+
+
+def check_lost_create(app, tf, kind):
+    address, key = (f'bonez_{kind}.review', NAME) if kind == 'skill' else ('bonez_rig.review', 'review-rig')
+    rows = app.rows if kind == 'skill' else app.rigs.rows
+    writes = app.skill_requests if kind == 'skill' else app.rigs.requests
+    tf('init')
+
+    def puts():
+        return writes.count('PUT')
+
+    before = puts()
+    app.drop_next = 'PUT'
+    tf('apply', '-auto-approve', error=f'Bonez {kind} create confirmed by reading it back')
+    assert app.drop_next is None and puts() - before == 1 and address in tf('state', 'list').splitlines()
+    tf('plan', '-detailed-exitcode')
+    created = deepcopy(rows[key])
+    before = puts()
+    tf('apply', '-auto-approve')
+    assert rows[key] == created and puts() == before
+
+    # A takeover is not a recovery: the object existed before the write, so its lost response must stay an error.
+    tf('state', 'rm', address)
+    before = puts()
+    app.drop_next = 'PUT'
+    tf('apply', '-auto-approve', code=1, error='No valid response received')
+    assert app.drop_next is None and puts() - before == 1 and rows[key] == created
+    assert address not in tf('state', 'list').splitlines()
+    tf('import', address, key)
+    tf('destroy', '-auto-approve')
+    assert key not in rows
+
+    # The write lands, then the readback differs from the plan, is not at revision 1, or is not writable.
+    if kind == 'skill':
+        edits = [
+            lambda: rows[key]['spec'].update(body='Changed after the write'),
+            lambda: rows[key].update(revision=2),
+            lambda: rows[key].update(read_only=True),
+        ]
+    else:
+        edits = [
+            lambda: rows[key]['spec'].update(name='Changed after the write'),
+            lambda: rows[key].update(builtin=True),
+            lambda: rows[key].update(read_only=True),
+        ]
+    for edit in edits:
+        before = puts()
+        app.drop_edit = edit
+        app.drop_next = 'PUT'
+        tf('apply', '-auto-approve', code=1, error='No valid response received')
+        assert app.drop_next is None and app.drop_edit is None and puts() - before == 1
+        assert key in rows and address not in tf('state', 'list').splitlines()
+        del rows[key]
+
+    # The write lands, but its response is a 503: the readback still confirms it once.
+    before = puts()
+    app.fail_next = 'PUT'
+    tf('apply', '-auto-approve', error=f'Bonez {kind} create confirmed by reading it back')
+    assert app.fail_next is None and puts() - before == 1 and address in tf('state', 'list').splitlines()
+    tf('plan', '-detailed-exitcode')
+    tf('destroy', '-auto-approve')
+    assert key not in rows and not tf('state', 'list').strip()
+
+    # The write lands after the first readbacks, or never.
+    def reads():
+        return writes.count('GET')
+
+    app.drop_edit = lambda: setattr(app, 'hide_reads', 2)
+    app.drop_next = 'PUT'
+    before, read = puts(), reads()
+    tf('apply', '-auto-approve', error=f'Bonez {kind} create confirmed by reading it back')
+    assert app.hide_reads == 0 and puts() - before == 1 and reads() - read >= 4
+    tf('plan', '-detailed-exitcode')
+    tf('destroy', '-auto-approve')
+    app.drop_edit = lambda: rows.pop(key)
+    app.drop_next = 'PUT'
+    before, read = puts(), reads()
+    tf('apply', '-auto-approve', code=1, error='verify it and import it')
+    assert puts() - before == 1 and reads() - read == 5
+    assert key not in rows and address not in tf('state', 'list').splitlines()
+
+    # Only a confirmed absence before the write allows recovery, not a first read that failed for another reason.
+    for fault in [(503, 'unavailable'), (404, 'unknown_path')]:
+        app.fail_read = fault
+        app.drop_next = 'PUT'
+        before, read = puts(), reads()
+        tf('apply', '-auto-approve', code=1, error='No valid response received')
+        assert app.fail_read is None and app.drop_next is None and puts() - before == 1 and reads() - read == 1
+        assert key in rows and address not in tf('state', 'list').splitlines()
+        del rows[key]
+
+    # A create response that is incomplete is read back. An incomplete readback is never saved.
+    def incomplete(value):
+        return {**value, 'spec': {}} if kind == 'rig' else {k: v for k, v in value.items() if k != 'read_only'}
+
+    app.edit_next, app.edit_reply = 'PUT', incomplete
+    before = puts()
+    tf('apply', '-auto-approve', error=f'Bonez {kind} create confirmed by reading it back')
+    assert app.edit_next is None and puts() - before == 1
+    tf('plan', '-detailed-exitcode')
+    tf('destroy', '-auto-approve')
+    app.drop_edit = lambda: setattr(app, 'edit_next', 'GET')
+    app.drop_next = 'PUT'
+    tf('apply', '-auto-approve', code=1, error='No valid response received')
+    assert app.edit_next is None and key in rows and address not in tf('state', 'list').splitlines()
+    del rows[key]
+    print(f'ok: {kind} lost create is read back and never resent, refused on a takeover or a differing, revised, '
+          'read-only, built-in or incomplete readback, and recovered after a 503, an incomplete response or a late write')
 
 
 def check_rig_schema(app):

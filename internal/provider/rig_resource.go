@@ -182,6 +182,12 @@ func (r *rigResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	saveRig(ctx, &resp.State, &resp.Diagnostics, prior, detail)
 }
 
+// rigMatchesPlan reports whether a rig read back after an uncertain create can be saved as that create.
+func rigMatchesPlan(saved client.RigDetail, plan rigModel) bool {
+	return !*saved.Builtin && !*saved.ReadOnly &&
+		reflect.DeepEqual(normalizedRig(plan.Spec.ValueString()), normalizedRig(string(saved.Spec)))
+}
+
 func (r *rigResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan rigModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -192,7 +198,19 @@ func (r *rigResource) Create(ctx context.Context, req resource.CreateRequest, re
 	if api == nil {
 		return
 	}
-	detail, err := api.CreateRig(ctx, plan.ID.ValueString(), plan.Spec.ValueString())
+	id := plan.ID.ValueString()
+	_, before := api.GetRig(ctx, id)
+	detail, err := api.CreateRig(ctx, id, plan.Spec.ValueString())
+	if err == nil && normalizedRig(string(detail.Spec)) == nil {
+		err = errors.New("invalid rig specification in the create response")
+	}
+	if rigNotFound(before) && canRecover(err) {
+		saved, readErr := readBack(ctx, readBackWaits, rigNotFound, func() (client.RigDetail, error) { return api.GetRig(ctx, id) })
+		if readErr == nil && rigMatchesPlan(saved, plan) {
+			detail, err = saved, nil
+			createRecovered(&resp.Diagnostics, "rig")
+		}
+	}
 	if err != nil {
 		rigError(&resp.Diagnostics, "create", err)
 		return
@@ -243,7 +261,7 @@ func rigError(diags *diag.Diagnostics, operation string, err error) {
 	if authError(diags, err) {
 		return
 	}
-	detail := "No valid response received. Refresh and reconcile before retrying."
+	detail := "No valid response received. " + reconcileHint("rig", operation, err)
 	var problem *client.APIError
 	if errors.As(err, &problem) {
 		detail = fmt.Sprintf("Workspace API: HTTP %d. ", problem.Status)
@@ -257,7 +275,7 @@ func rigError(diags *diag.Diagnostics, operation string, err error) {
 		case http.StatusForbidden:
 			detail += "Check the workspace token and permissions. Writes need a terraform key or a service account with the workspace.terraform grant."
 		default:
-			detail += "Refresh and reconcile before retrying."
+			detail += reconcileHint("rig", operation, err)
 		}
 	}
 	diags.AddError("Cannot "+operation+" Bonez rig", detail)

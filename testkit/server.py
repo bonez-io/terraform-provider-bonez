@@ -48,6 +48,21 @@ class Handler(BaseHTTPRequestHandler):
             super().log_request(*args)
 
     def reply(self, status, value=None, tag=None):
+        if self.command == self.server.drop_next:
+            # The write was handled before this reply; drop the response so the client never sees it.
+            self.server.drop_next = None
+            if self.server.drop_edit:
+                self.server.drop_edit()
+                self.server.drop_edit = None
+            self.close_connection = True
+            return
+        if self.command == self.server.fail_next:
+            # The write was handled, but the workspace answers as unavailable.
+            self.server.fail_next = None
+            status, value, tag = 503, {'code': 'unavailable'}, None
+        if self.command == self.server.edit_next:
+            self.server.edit_next = None
+            value = self.server.edit_reply(value)
         if status == 401:
             self.server.rejected += 1
         raw = json.dumps(value).encode() if value is not None else b''
@@ -59,6 +74,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+
+    def read_fault(self):
+        """Answer one skill or rig read with an unconfirmed failure. Workspace checks never use it up."""
+        if self.command != 'GET' or not self.server.fail_read:
+            return False
+        status, code = self.server.fail_read
+        self.server.fail_read = None
+        self.reply(status, {'code': code})
+        return True
+
+    def hidden(self):
+        """Hide a stored object from the next reads, as if its write had not landed yet."""
+        if self.command != 'GET' or not self.server.hide_reads:
+            return False
+        self.server.hide_reads -= 1
+        return True
 
     def exchange(self):
         app = self.server
@@ -125,13 +156,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {'code': 'unknown_path'})
         if other:
             self.server.other_skill_requests += 1
+        else:
+            self.server.skill_requests.append(self.command)
         if self.headers.get('X-Bonez-Expected-Org') != workspace['id']:
             return self.reply(412, {'code': 'workspace_mismatch'})
         if self.server.gateway_404 == self.command:
             return self.reply(404, {'code': 'unknown_path'})
+        if self.read_fault():
+            return
         name = path[1]
         rows = self.server.other_rows if other else self.server.rows
-        row = rows.get(name)
+        row = None if self.hidden() else rows.get(name)
         tag = f'"{row["id"]}:{row["revision"]}"' if row else None
         if self.command == 'GET':
             return self.reply(200, row, tag) if row else self.reply(404, {'code': 'skill_not_found'})
@@ -196,6 +231,14 @@ def server(port, quiet=False):
     app.token_lifetime = 3600
     app.token_fault = None  # '503' or 'malformed' answers every token request
     app.reject_next = None  # a method whose next client-credentials request gets 401 and revokes its token
+    app.drop_next = None  # a method whose next workspace response is lost after the write is applied
+    app.drop_edit = None  # a callable that changes the stored object when a response is dropped
+    app.fail_next = None  # a method whose next workspace response is 503 after the write is applied
+    app.edit_next = None  # a method whose next workspace response body is passed through edit_reply
+    app.edit_reply = None
+    app.fail_read = None  # (status, code) for the next skill or rig read
+    app.hide_reads = 0  # how many skill or rig reads still answer "not found" for a stored object
+    app.skill_requests = []  # methods of skill requests in the bound workspace
     app.rows = {'from-repo': dict(name='from-repo', id='fixture-id', revision=1, read_only=True,
                                   spec=dict(description='Repository example', body='Edit in Git.'))}
     return app

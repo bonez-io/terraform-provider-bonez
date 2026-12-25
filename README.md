@@ -193,7 +193,7 @@ terraform import bonez_skill.review review-proposal
 terraform plan
 ```
 
-Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a name now points to a different ID, verify the workspace and replacement before using `terraform state rm bonez_skill.review` and importing again. Repository-owned skills must be edited in Git.
+Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a create response is lost or unusable (for example HTTP 503), the same apply reads the skill back before it fails, and the write is never resent. While the skill is confirmed absent, it reads again for a few seconds in case the write is still in progress. Recovery does not run when the request was never sent, or when an HTTP/2 retry could not connect and hid what happened to the first attempt. The skill is saved to state with a warning only when it was absent before the write, is writable, is at revision 1 and matches the plan exactly. If the read-back fails or does not match, the apply fails: check whether the skill exists, because a slow write can still appear later, then verify it and import it by name. A name conflict also needs an import. One remaining risk: an identical skill that someone else creates between the first read and the last read-back can be adopted. If a name now points to a different ID, verify the workspace and replacement before using `terraform state rm bonez_skill.review` and importing again. Repository-owned skills must be edited in Git.
 
 ## Manage and import a rig
 
@@ -205,6 +205,8 @@ terraform plan
 ```
 
 The provider reads `/rigs/{rig_id}` and exposes `workspace_id`, `etag`, `ready` and `blocked_models`. For proposed changes, plan submits the specification to `POST /rigs/{rig_id}/validate` when inputs are known. This checks routes without writing or calling a model. JSON formatting, key order and omitted slot defaults do not cause drift. Array order matters.
+
+If a create response is lost or unusable (for example HTTP 503), the same apply reads the rig back before it fails, and the write is never resent. While the rig is confirmed absent, it reads again for a few seconds in case the write is still in progress. Recovery does not run when the request was never sent, or when an HTTP/2 retry could not connect and hid what happened to the first attempt. The rig is saved to state with a warning only when it was absent before the write, is neither built-in nor read-only, and its specification matches the plan exactly. If the read-back fails or does not match, the apply fails: check whether the rig exists, because a slow write can still appear later, then verify it and import it by ID. A rig ID conflict also needs an import. One remaining risk: an identical rig that someone else creates between the first read and the last read-back can be adopted.
 
 **Any organization settings write can expire the ETag**, including a change to another rig. An update or delete conflict requires a fresh plan, even when multiple rigs changed in one apply. Remove references before destroying a rig. Terraform never retries a failed write with a new tag. The public schema does not enumerate error codes: the [fixture](testkit/rigs.py) uses `404 rig_not_found` for confirmed absence; other 404s fail closed. Verify that code and model routing against a disposable hosted workspace before release.
 
@@ -222,7 +224,7 @@ The guard compares keys at the same resource address. Removing the old block and
 
 - Start with [the API contract](openapi.json) (`0.1.0-alpha.6`) and [the fixture](testkit/server.py). `fixture-admin` can write; `fixture-reader` can only read. `fixture-other` selects a second synthetic workspace to test credential changes. The fixture does not model production authentication or payload limits.
 - Keep Terraform schema, state and diagnostics in [internal/provider](internal/provider). Pass request contexts through to [internal/client](internal/client). Replace that temporary client with a **pinned public release** of the independent Go SDK when available.
-- Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying.
+- Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying. Skill and rig create is the one built-in reconciliation: after a lost response it reads the object back, but it never resends the write.
 - Add offline CLI coverage for new behavior. Keep live credentials and publishing out of contributor jobs. Hosted workspace verification and registry release are separate follow-ups.
 
 ## License

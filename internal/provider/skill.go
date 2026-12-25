@@ -38,7 +38,7 @@ func skillState(workspaceID string, s client.Skill) skillModel {
 		WorkspaceID: types.StringValue(workspaceID),
 		Name:        types.StringValue(s.Name), Description: types.StringValue(s.Spec.Description),
 		Body: types.StringValue(s.Spec.Body), ID: types.StringValue(s.ID),
-		Revision: types.Int64Value(s.Revision), ETag: types.StringValue(s.ETag), ReadOnly: types.BoolValue(s.ReadOnly),
+		Revision: types.Int64Value(s.Revision), ETag: types.StringValue(s.ETag), ReadOnly: types.BoolValue(*s.ReadOnly),
 	}
 }
 
@@ -78,7 +78,7 @@ func skillError(diags *diag.Diagnostics, operation string, err error) {
 		return
 	}
 	// Avoid echoing transport errors, payloads, or server-provided text.
-	detail := "No valid response received. The outcome may be unknown. Refresh and reconcile before retrying."
+	detail := "No valid response received. The outcome may be unknown. " + reconcileHint("skill", operation, err)
 	var problem *client.APIError
 	if errors.As(err, &problem) {
 		detail = fmt.Sprintf("Workspace API: HTTP %d. ", problem.Status)
@@ -98,7 +98,7 @@ func skillError(diags *diag.Diagnostics, operation string, err error) {
 		case http.StatusPreconditionFailed:
 			detail += "The skill already exists or changed since planning. Make a fresh plan. Import an existing skill only after verifying its identity."
 		default:
-			detail += "Refresh and reconcile before retrying."
+			detail += reconcileHint("skill", operation, err)
 		}
 	}
 	diags.AddError("Cannot "+operation+" Bonez skill", detail)
