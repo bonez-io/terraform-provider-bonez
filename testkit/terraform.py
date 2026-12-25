@@ -77,8 +77,18 @@ def check_provider(app, env):
         tf('init')
         tf('validate')
         assert plan()['after']['workspace_id'] == 'ws-123'
-        tf('apply', 'change.tfplan', token='fixture-other', code=1)
-        assert not app.other_rows and NAME not in app.rows and app.other_skill_requests == 0
+        tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+        # Terraform plans again during apply, so the name lookup may read the other workspace. Nothing is written.
+        assert not app.other_rows and NAME not in app.rows and app.other_skill_requests == 1
+        app.other_skill_requests = 0
+        app.other_rows[NAME] = dict(name=NAME, id='other-id', revision=1, read_only=False,
+                                    spec=dict(description='Other workspace', body='Owned elsewhere'))
+        other = deepcopy(app.other_rows)
+        plan()
+        tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+        assert app.other_rows == other and NAME not in app.rows
+        del app.other_rows[NAME]
+        app.other_skill_requests = 0
         tf('apply', '-auto-approve')
         tf('plan', '-detailed-exitcode')
         saved = state()
@@ -95,7 +105,7 @@ def check_provider(app, env):
         updated = state()[ADDRESS]
         assert updated['id'] == first['id'] and updated['revision'] == 2
         assert updated['etag'] != first['etag'] and updated['body'] == body.read_text()
-        print('ok: CLI create, lookup, empty plan and in-place update')
+        print('ok: create a new skill, and update an existing skill in place')
 
         # Use just the resource for the fault-injection checks below. The quickstart
         # exercises import with the original data source and output as well.
@@ -144,14 +154,28 @@ def check_provider(app, env):
         plan('-destroy')
         row['read_only'] = True
         tf('apply', 'change.tfplan', code=1, error='HTTP 409')
-        assert state()[ADDRESS] == prior
+        assert state()[ADDRESS] == prior and NAME in app.rows
         row['read_only'] = False
+        # A managed skill that turns read-only fails a saved update, a saved destroy and fresh plans.
+        body.write_text('Read-only check.')
+        plan()
+        row['read_only'] = True
+        snapshot, prior = deepcopy(row), state()[ADDRESS]
+        tf('apply', 'change.tfplan', code=1, error='HTTP 409')
+        assert app.rows[NAME] == snapshot and state()[ADDRESS] == prior
+        tf('plan', code=1, error='Read-only Bonez skill')
+        tf('destroy', '-auto-approve', code=1, error='Read-only Bonez skill')
+        assert app.rows[NAME] == snapshot and state()[ADDRESS] == prior
+        row['read_only'] = False
+        body.write_text(updated['body'])
+        print('ok: update or delete a repository-managed skill fails when it turns read-only, and nothing changes')
         plan('-destroy')
         row['id'] = 'replacement-id'
         tf('apply', 'change.tfplan', code=1, error='HTTP 412')
         tf('plan', code=1, error='Bonez skill was replaced')
         assert state()[ADDRESS] == prior and app.rows[NAME]['id'] == 'replacement-id'
         tf('state', 'rm', ADDRESS)
+        assert 'Bonez skill already exists' in tf('plan')
         tf('apply', '-auto-approve', code=1, error='HTTP 412')
         tf('import', ADDRESS, NAME)
         assert state()[ADDRESS]['id'] == 'replacement-id'
@@ -160,7 +184,10 @@ def check_provider(app, env):
         tf('apply', 'change.tfplan')
         tf('destroy', '-auto-approve')
         assert NAME not in app.rows and not tf('state', 'list').strip()
-        print('ok: stale delete, identity guard, create conflict, reimport, missing resource and destroy')
+        print('ok: delete a skill, with stale delete, identity guard, create conflict and reimport')
+
+        names = copy_example('skill', work / 'names')
+        check_skill_names(app, partial(tf, cwd=names), names)
 
         seed_examples(app)
         for kind in ('skill', 'rig'):
@@ -398,6 +425,190 @@ def check_migration(app, tf, module, mirror, kind):
     tf('plan', '-detailed-exitcode')
     tf('destroy', '-auto-approve')
     print(f'ok: {kind} seeded import, immutable identifier (occupied, free, unknown), raced create and staged migration')
+
+
+def skill_block(address, name):
+    return (f'resource "bonez_skill" "{address}" {{\n  name = "{name}"\n  description = "Review an engineering proposal"\n'
+            '  body = trimspace(file("${path.module}/review.md"))\n}\n')
+
+
+def editable(name, skill_id):
+    return dict(name=name, id=skill_id, revision=1, read_only=False,
+                spec=dict(description='Review an engineering proposal', body=(ROOT / 'examples/skill/review.md').read_text().strip()))
+
+
+def check_skill_names(app, tf, module):
+    main = module / 'main.tf'
+    config = main.read_text().split('data "bonez_skill"')[0]
+    main.write_text(config)
+    exists = 'Bonez skill already exists'
+    tf('init')
+
+    before = deepcopy(app.rows)
+    main.write_text(config.replace(NAME, 'from-repo'))
+    assert 'ws-123' in tf('plan', code=1, error='Bonez skill is managed in a repository')
+    assert app.rows == before
+
+    # An unknown name is checked when Terraform plans again during apply.
+    main.write_text(config.replace(f'"{NAME}"', 'terraform_data.name.output')
+                    + '\nresource "terraform_data" "name" { input = "from-repo" }\n')
+    tf('plan', '-out=names.tfplan')
+    tf('apply', 'names.tfplan', code=1, error='Bonez skill is managed in a repository')
+    assert app.rows == before
+    main.write_text(config)
+
+    # A failed lookup only warns. The conditional create still decides, for a free name and for a taken one.
+    unchecked = 'Bonez skill name not checked'
+    app.gateway_404 = 'GET'
+    tf('plan', '-out=names.tfplan', error=unchecked)
+    tf('apply', 'names.tfplan', error=unchecked)
+    app.gateway_404 = None
+    assert NAME in app.rows and tf('state', 'list').split() == [ADDRESS]
+    tf('destroy', '-auto-approve')
+    app.rows[NAME] = editable(NAME, 'taken-id')
+    taken = deepcopy(app.rows)
+    app.gateway_404 = 'GET'
+    tf('apply', '-auto-approve', code=1, error='HTTP 412')
+    app.gateway_404 = None
+    assert app.rows == taken and not tf('state', 'list').strip()
+    del app.rows[NAME]
+    assert app.rows == before
+
+    # The same name in another workspace warns, and the warning names that workspace.
+    app.other_rows[NAME] = editable(NAME, 'other-id')
+    other = deepcopy(app.other_rows)
+    assert 'exists in workspace ws-456' in tf('plan', token='fixture-other', error=exists)
+    assert app.other_rows == other and app.rows == before
+    del app.other_rows[NAME]
+
+    # A saved plan applied with another workspace's credentials names the mismatch, even if the name is taken there.
+    tf('plan', '-out=names.tfplan')
+    app.other_rows[NAME] = editable(NAME, 'other-id') | dict(read_only=True)
+    other = deepcopy(app.other_rows)
+    mismatch = ' '.join(tf('apply', 'names.tfplan', token='fixture-other', code=1).replace('│', ' ').split())
+    assert 'in workspace ws-456' in mismatch and 'restore the original credentials' in mismatch
+    assert app.other_rows == other and app.rows == before
+    del app.other_rows[NAME]
+
+    # An editable clash plans with a warning. Apply fails with HTTP 412 and leaves the remote skill alone.
+    app.rows[NAME] = editable(NAME, 'editable-id')
+    before = deepcopy(app.rows)
+    assert 'exists in workspace ws-123' in tf('plan', '-out=names.tfplan', error=exists)
+    tf('apply', 'names.tfplan', code=1, error='HTTP 412')
+    assert app.rows == before and not tf('state', 'list').strip()
+
+    # A skill created after planning fails the write with HTTP 412.
+    competing = app.rows.pop(NAME)
+    tf('plan', '-out=names.tfplan')
+    app.rows[NAME] = competing
+    tf('apply', 'names.tfplan', code=1, error='HTTP 412')
+    assert app.rows == before
+
+    # A name from a data source is known during plan, so the same warning appears there.
+    main.write_text(config.replace(f'"{NAME}"', 'data.bonez_skill.lookup.name')
+                    + f'\ndata "bonez_skill" "lookup" {{ name = "{NAME}" }}\n')
+    assert exists in tf('plan', error=exists)
+    tf('apply', '-auto-approve', code=1, error='HTTP 412')
+    assert app.rows == before
+    main.write_text(config)
+
+    imported = module / 'import.tf'
+    imported.write_text(f'import {{\n  to = {ADDRESS}\n  id = "{NAME}"\n}}\n')
+    assert exists not in tf('apply', '-auto-approve', token='fixture-reader')
+    imported.unlink()
+    assert exists not in tf('plan', '-detailed-exitcode')
+    assert app.rows == before
+
+    body = module / 'review.md'
+    body.write_text('Check the rollout plan.')
+    assert exists not in tf('plan', '-detailed-exitcode', code=2)
+    tf('apply', '-auto-approve')
+    assert app.rows[NAME]['spec']['body'] == 'Check the rollout plan.'
+
+    # A lookup failure after the delete half of a replacement must not stop the create.
+    prior = app.rows[NAME]['id']
+    tf('plan', f'-replace={ADDRESS}', '-out=names.tfplan')
+    app.gateway_404 = 'GET'
+    tf('apply', 'names.tfplan')
+    app.gateway_404 = None
+    assert app.rows[NAME]['id'] != prior and tf('state', 'list').split() == [ADDRESS]
+    tf('plan', '-detailed-exitcode')
+
+    # -replace shows no warning, because Terraform Core drops warnings from the replacement plan call.
+    # A tainted skill warns, and both succeed.
+    for option in ('-refresh=true', '-refresh=false'):
+        prior = app.rows[NAME]['id']
+        assert exists not in tf('apply', '-auto-approve', f'-replace={ADDRESS}', option)
+        assert app.rows[NAME]['id'] != prior
+    for option in ('-refresh=true', '-refresh=false'):
+        prior = app.rows[NAME]['id']
+        tf('taint', ADDRESS)
+        assert exists in tf('plan', option, error=exists)
+        tf('apply', '-auto-approve', option)
+        assert app.rows[NAME]['id'] != prior
+    tf('plan', '-detailed-exitcode')
+
+    moved = module / 'moved.tf'
+    moved.write_text('moved {\n  from = bonez_skill.review\n  to   = bonez_skill.moved\n}\n')
+    main.write_text(config.replace('"review" {', '"moved" {'))
+    tf('apply', '-auto-approve')
+    tf('taint', 'bonez_skill.moved')
+    tf('destroy', '-auto-approve')
+    assert NAME not in app.rows
+    moved.unlink()
+    main.write_text(config)
+
+    # create_before_destroy: the new create fails with HTTP 412 and the old object stays current.
+    tf('apply', '-auto-approve')
+    main.write_text(config.rstrip().removesuffix('}') + '  lifecycle {\n    create_before_destroy = true\n  }\n}\n')
+    # That also holds when the name lookup fails during apply.
+    prior = app.rows[NAME]
+    for fault in (None, 'GET'):
+        tf('plan', f'-replace={ADDRESS}', '-out=names.tfplan')
+        app.gateway_404 = fault
+        tf('apply', 'names.tfplan', code=1, error='HTTP 412')
+        app.gateway_404 = None
+        assert app.rows[NAME] == prior
+        resources = json.loads((module / 'terraform.tfstate').read_text())['resources']
+        instances = [i for r in resources for i in r['instances']]
+        assert [(i.get('deposed'), i['attributes']['id']) for i in instances] == [(None, prior['id'])]
+        tf('plan', '-detailed-exitcode')
+    main.write_text(config)
+    tf('destroy', '-auto-approve')
+    assert NAME not in app.rows
+
+    # An editable clash in config does not block destroy. A repository-managed name still does.
+    tf('apply', '-auto-approve')
+    app.rows['other-skill'] = editable('other-skill', 'other-skill-id')
+    main.write_text(config + skill_block('dup', 'other-skill'))
+    tf('destroy', '-auto-approve')
+    assert NAME not in app.rows and 'other-skill' in app.rows
+    main.write_text(config)
+    tf('apply', '-auto-approve')
+    main.write_text(config + skill_block('dup', 'from-repo'))
+    tf('destroy', '-auto-approve', code=1, error='Bonez skill is managed in a repository')
+    assert NAME in app.rows
+
+    # Both documented ways out work: skip the refresh, or remove the block.
+    managed = deepcopy(app.rows['from-repo'])
+    tf('destroy', '-auto-approve', '-refresh=false')
+    assert NAME not in app.rows and app.rows['from-repo'] == managed
+    main.write_text(config)
+    tf('apply', '-auto-approve')
+    main.write_text(config + skill_block('dup', 'from-repo'))
+    tf('destroy', '-auto-approve', code=1, error='Bonez skill is managed in a repository')
+    main.write_text(config)
+    tf('destroy', '-auto-approve')
+    assert NAME not in app.rows
+    del app.rows['other-skill']
+
+    # Two blocks with one name both pass the lookup at plan. The second create fails with HTTP 412.
+    main.write_text(config + skill_block('twin', NAME))
+    tf('apply', '-auto-approve', '-parallelism=1', code=1, error='HTTP 412')
+    main.write_text(config)
+    tf('destroy', '-auto-approve')
+    assert NAME not in app.rows and not tf('state', 'list').strip()
+    print('ok: create a skill with a repository-managed name fails at plan, and an editable clash warns and fails with HTTP 412')
 
 
 def check_rig_schema(app):
