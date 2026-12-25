@@ -7,12 +7,15 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,7 +35,7 @@ type Skill struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Revision int64  `json:"revision"`
-	ReadOnly bool   `json:"read_only"`
+	ReadOnly *bool  `json:"read_only"`
 	Spec     Spec   `json:"spec"`
 	ETag     string `json:"-"`
 }
@@ -46,6 +49,21 @@ type APIError struct {
 func (e *APIError) Error() string {
 	return fmt.Sprintf("workspace API: HTTP %d %s %s", e.Status, e.Code, e.Ref)
 }
+
+// NotSentError means the request never reached the server, because no connection was ready to carry it.
+type NotSentError struct{ Err error }
+
+func (e *NotSentError) Error() string { return "request not sent: " + e.Err.Error() }
+
+func (e *NotSentError) Unwrap() error { return e.Err }
+
+// HiddenAttemptError means the transport retried a request that may have reached the server, and the retry could not
+// connect. The server may have processed the first attempt or refused it. The transport does not say which.
+type HiddenAttemptError struct{ Err error }
+
+func (e *HiddenAttemptError) Error() string { return "earlier attempt hidden: " + e.Err.Error() }
+
+func (e *HiddenAttemptError) Unwrap() error { return e.Err }
 
 func New(origin, token string) (*Client, error) {
 	c, err := newClient(origin)
@@ -139,7 +157,7 @@ func (c *BoundClient) call(ctx context.Context, method, name string, spec *Spec,
 		return Skill{}, err
 	}
 	out.ETag = etag
-	if out.Name != name || out.ETag == "" || out.ID == "" || out.Revision < 1 {
+	if out.Name != name || out.ETag == "" || out.ID == "" || out.Revision < 1 || out.ReadOnly == nil {
 		return Skill{}, fmt.Errorf("invalid skill response")
 	}
 	return out, nil
@@ -185,5 +203,30 @@ func (c *Client) do(req *http.Request, out any) (string, error) {
 
 func (c *Client) send(req *http.Request, token string) (*http.Response, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
-	return c.http.Do(req)
+	// GotConn runs only after dialing, any proxy CONNECT and the TLS handshake have succeeded.
+	// The transport can retry a write itself, so a later attempt may fail to connect after an earlier one was sent.
+	var connected, http2, maybeSent atomic.Bool
+	trace := &httptrace.ClientTrace{
+		// HTTP/1 retries a write only if no byte of it was written, so a new attempt starts over.
+		GetConn: func(string) { connected.Store(false) },
+		GotConn: func(info httptrace.GotConnInfo) {
+			conn, ok := info.Conn.(*tls.Conn)
+			http2.Store(ok && conn.ConnectionState().NegotiatedProtocol == "h2")
+			connected.Store(true)
+		},
+		// HTTP/2 can retry after the server got the request. HTTP/1 calls this before flushing, so it proves nothing there.
+		WroteHeaders: func() {
+			if http2.Load() {
+				maybeSent.Store(true)
+			}
+		},
+	}
+	res, err := c.http.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if err != nil && !connected.Load() {
+		if maybeSent.Load() {
+			return nil, &HiddenAttemptError{Err: err}
+		}
+		return nil, &NotSentError{Err: err}
+	}
+	return res, err
 }

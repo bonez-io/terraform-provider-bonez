@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -41,11 +42,11 @@ func TestSkillLifecycle(t *testing.T) {
 	_, err = c.Create(ctx, name, spec)
 	check(err, 412)
 	read, err := c.Get(ctx, name)
-	if err != nil || read != first {
+	if err != nil || !reflect.DeepEqual(read, first) {
 		t.Fatalf("import mismatch: %v", err)
 	}
 	same, err := c.Update(ctx, name, read.ETag, spec)
-	if err != nil || same != read {
+	if err != nil || !reflect.DeepEqual(same, read) {
 		t.Fatalf("non-idempotent: %v", err)
 	}
 	spec.Body = "Review the change."
