@@ -77,7 +77,8 @@ def check_provider(app, env):
         tf('init')
         tf('validate')
         assert plan()['after']['organization_id'] == 'ws-123'
-        tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+        output = tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+        assert '.organization_id' in output, output
         # Terraform plans again during apply, so the name lookup may read the other workspace. Nothing is written.
         assert not app.other_rows and NAME not in app.rows and app.other_skill_requests == 1
         app.other_skill_requests = 0
@@ -85,7 +86,8 @@ def check_provider(app, env):
                                     spec=dict(description='Other workspace', body='Owned elsewhere'))
         other = deepcopy(app.other_rows)
         plan()
-        tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+        output = tf('apply', 'change.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+        assert '.organization_id' in output, output
         assert app.other_rows == other and NAME not in app.rows
         del app.other_rows[NAME]
         app.other_skill_requests = 0
@@ -819,6 +821,13 @@ def check_rig(app, module, tf):
     create = plan()
     assert create['after']['organization_id'] == 'ws-123' and create['actions'] == ['create']
     assert rigs.requests == ['POST', 'POST'] and key not in rigs.rows
+    rows, other = deepcopy(rigs.rows), deepcopy(app.other_rigs.rows)
+    output = tf('apply', 'rig.tfplan', token='fixture-other', code=1, error='Provider produced inconsistent final plan')
+    assert '.organization_id' in output, output
+    # Terraform plans again during apply, so the other organization only validates the specification. Nothing is written.
+    assert rigs.rows == rows and app.other_rigs.rows == other and app.other_rigs.requests == ['POST']
+    app.other_rigs.requests.clear()
+    plan()
     check_rig_schema(app)
     tf('apply', 'rig.tfplan')
     first = state()
