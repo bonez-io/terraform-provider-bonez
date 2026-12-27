@@ -71,6 +71,10 @@ Provider arguments `base_url`, `token`, `client_id` and `client_secret` override
 
 Plans and imports pin the organization ID returned by `/workspace`. Refresh and apply verify that binding, including saved create, update and destroy plans. Skill and managed rig requests send `X-Bonez-Expected-Org` with the verified ID. A token for another organization fails the operation; restore credentials for the original organization and re-plan.
 
+A saved create plan applied with another organization's credentials writes nothing, but Terraform reports "Provider produced inconsistent final plan" for `.organization_id` instead of a Bonez error, because it does not show the provider the saved value of a create. Checks that run first can report their own error instead: a repository-managed skill with the same name in the other organization ([details](#manage-and-import-a-skill)), or a rig that is read-only or fails validation there.
+
+Restore the original credentials and make a fresh plan. To get a clear error in this case, set `organization_id` in the provider block before you plan, or set `BONEZ_ORGANIZATION_ID` in the environment that runs apply (see below). Apply then stops with "Bonez organization mismatch" before any skill or rig request.
+
 To check the organization in configuration, set the optional `organization_id` argument or `BONEZ_ORGANIZATION_ID`. The argument wins over the environment, and an empty or whitespace-only value counts as unset:
 
 ```hcl

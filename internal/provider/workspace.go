@@ -204,6 +204,9 @@ func (r *workspaceResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 
 func (r *workspaceResource) planOrganization(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) *client.BoundClient {
 	// Pin even creates, which have no prior state to check when applying a saved plan.
+	// A create's saved organization_id is not visible here during apply, so Terraform core rejects the changed pin itself.
+	// Terraform 1.16+ planned private data could allow a clear error once the plugin framework exposes it:
+	// https://github.com/hashicorp/terraform-plugin-framework/issues/1351
 	var expected []types.String
 	if !req.State.Raw.IsNull() {
 		var prior types.String
