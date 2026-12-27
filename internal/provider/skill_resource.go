@@ -61,7 +61,7 @@ func (r *skillResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	case skillNotFound(err):
 	case err != nil:
 		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill name not checked", nameNotChecked(err))
-	case skill.ReadOnly:
+	case *skill.ReadOnly:
 		// Terraform sends identical requests at plan and apply, so a saved plan's workspace cannot be compared here.
 		detail := fmt.Sprintf("A repository-managed skill has this name in workspace %s, which the credentials select. If you are applying a saved plan that was made for another workspace, restore the original credentials. Otherwise edit the skill in Git, or read it with the bonez_skill data source.", skills.WorkspaceID)
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Bonez skill is managed in a repository", detail)
@@ -85,11 +85,16 @@ func saveManaged(ctx context.Context, state *tfsdk.State, diags *diag.Diagnostic
 		diags.AddError("Bonez skill was replaced", "The same name now has a different ID. Verify the workspace and replacement before removing the old state binding and reimporting by name.")
 		return
 	}
-	if skill.ReadOnly {
+	if *skill.ReadOnly {
 		diags.AddError("Read-only Bonez skill", "Use the bonez_skill data source for a repository-managed skill and edit it in Git.")
 		return
 	}
 	diags.Append(state.Set(ctx, skillState(workspaceID, skill))...)
+}
+
+// skillMatchesPlan reports whether a skill read back after an uncertain create can be saved as that create.
+func skillMatchesPlan(saved client.Skill, plan skillModel) bool {
+	return !*saved.ReadOnly && saved.Revision == 1 && saved.Spec == plan.spec()
 }
 
 func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -102,7 +107,16 @@ func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if skills == nil {
 		return
 	}
-	skill, err := skills.Create(ctx, plan.Name.ValueString(), plan.spec())
+	name := plan.Name.ValueString()
+	_, before := skills.Get(ctx, name)
+	skill, err := skills.Create(ctx, name, plan.spec())
+	if skillNotFound(before) && canRecover(err) {
+		saved, readErr := readBack(ctx, readBackWaits, skillNotFound, func() (client.Skill, error) { return skills.Get(ctx, name) })
+		if readErr == nil && skillMatchesPlan(saved, plan) {
+			skill, err = saved, nil
+			createRecovered(&resp.Diagnostics, "skill")
+		}
+	}
 	if err != nil {
 		skillError(&resp.Diagnostics, "create", err)
 		return

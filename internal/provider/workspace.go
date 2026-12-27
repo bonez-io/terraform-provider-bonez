@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -96,6 +97,59 @@ func authError(diags *diag.Diagnostics, err error) bool {
 		return false
 	}
 	return true
+}
+
+// uncertainOutcome reports whether a failed write may still have been applied.
+func uncertainOutcome(err error) bool {
+	var token *client.TokenError
+	var renewal *client.RenewalError
+	var unsent *client.NotSentError
+	var problem *client.APIError
+	switch {
+	case err == nil, errors.As(err, &token), errors.As(err, &renewal), errors.As(err, &unsent), errors.Is(err, client.ErrWorkspaceMismatch), errors.Is(err, client.ErrWorkspaceChanged):
+		return false
+	case errors.As(err, &problem):
+		return problem.Status < http.StatusMultipleChoices || problem.Status >= http.StatusInternalServerError
+	}
+	return true
+}
+
+// canRecover reports whether reading the object back is enough evidence that a failed create was applied.
+// A hidden attempt is not: the server may have refused it, so a matching object could belong to someone else.
+func canRecover(err error) bool {
+	var hidden *client.HiddenAttemptError
+	return uncertainOutcome(err) && !errors.As(err, &hidden)
+}
+
+// readBackWaits gives a write that is still in progress a few seconds to land.
+var readBackWaits = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+
+// readBack reads an object after an uncertain create. It reads again only while the object is confirmed absent.
+func readBack[T any](ctx context.Context, waits []time.Duration, notFound func(error) bool, get func() (T, error)) (T, error) {
+	for _, wait := range waits {
+		out, err := get()
+		if !notFound(err) {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return out, err
+		case <-time.After(wait):
+		}
+	}
+	return get()
+}
+
+// reconcileHint says what to do after a failure. Refresh cannot find a created object that is not in state.
+func reconcileHint(kind, operation string, err error) string {
+	if operation == "create" && uncertainOutcome(err) {
+		return "The " + kind + " may exist now or appear shortly. Check the workspace before retrying. If the " + kind + " exists, verify it and import it."
+	}
+	return "Refresh and reconcile before retrying."
+}
+
+func createRecovered(diags *diag.Diagnostics, kind string) {
+	diags.AddWarning("Bonez "+kind+" create confirmed by reading it back", "The create did not return a usable response. The "+kind+" was read back, matches the plan and is saved to state.")
 }
 
 // workspaceError reports a failed workspace lookup.

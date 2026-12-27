@@ -77,8 +77,10 @@ class Rigs:
             return http.reply(409, {'code': 'workspace_mismatch'})
         if http.server.gateway_404 == method:
             return http.reply(404, {'code': 'unknown_path'})
+        if http.read_fault():
+            return
         rig_id = path[1]
-        row = self.rows.get(rig_id)
+        row = None if http.hidden() else self.rows.get(rig_id)
         tag = f'"config:{self.config_version}"'
         if not row and method in ('GET', 'DELETE'):
             return http.reply(404, {'code': 'rig_not_found'})
