@@ -20,9 +20,12 @@ import (
 
 const defaultBaseURL = "https://gateway.bonez.io"
 
-type bonezProvider struct{}
+type bonezProvider struct{ version string }
 
-func New() provider.Provider { return &bonezProvider{} }
+// New returns a factory for the provider built as the given version.
+func New(version string) func() provider.Provider {
+	return func() provider.Provider { return &bonezProvider{version: version} }
+}
 
 func resolveBaseURL(configured types.String) string {
 	if !configured.IsNull() {
@@ -111,9 +114,9 @@ func resolveOrganizationID(configured types.String) string {
 	return resolveSetting(configured, "BONEZ_ORGANIZATION_ID")
 }
 
-func (*bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
+func (p *bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
 	resp.TypeName = "bonez"
-	resp.Version = "dev"
+	resp.Version = p.version
 }
 
 func (*bonezProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {

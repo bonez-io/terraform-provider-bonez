@@ -1,0 +1,29 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
+# Builds release candidates only; testkit/package.py drives it. Maintainers replace
+# `release: {disable: true}` with their `release` block, including release.extra_files
+# for the registry manifest, and add a `signs` block.
+version: 2
+project_name: terraform-provider-bonez
+builds:
+  - env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    targets: [darwin_amd64_v1, darwin_arm64, linux_amd64_v1, linux_arm64, windows_amd64_v1]
+    binary: "{{ .ProjectName }}_v{{ .Version }}"
+archives:
+  - formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Commit times keep the zips identical between builds of one commit.
+    builds_info: {mtime: "{{ .CommitDate }}", mode: 0755}
+    files:
+      - {src: LICENSE, info: {mtime: "{{ .CommitDate }}", mode: 0644}}
+      - {src: README.md, info: {mtime: "{{ .CommitDate }}", mode: 0644}}
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  extra_files:
+    - {glob: terraform-registry-manifest.json, name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"}
+snapshot: {version_template: "{{ .Version }}"}
+changelog: {disable: true}
+release: {disable: true}

@@ -57,6 +57,25 @@ terraform -chdir="$work/rig" plan -detailed-exitcode
 
 Both plans should say **No changes** (exit 0). `-plugin-dir` selects the local build; keep the mirror alongside the modules. Try editing `"$work/skill/review.md"`, then run `terraform -chdir="$work/skill" plan` to see an in-place update. When finished, stop the fixture with Ctrl-C, close the test shell and discard the temporary directory. Each server restart creates new identities: repeat with fresh state. Omit `--seed` to try creating the example resources instead of importing them.
 
+## Build and install a release candidate
+
+This builds the provider archives and checksums without publishing credentials. The packages are unsigned and nothing is published. Besides the tools above you need Git, [GoReleaser](https://goreleaser.com/install/) 2.20.7 and a clean checkout (commit or stash your changes):
+
+```sh
+go mod download
+python3 testkit/package.py v0.1.0
+```
+
+The `v`-prefixed tag is the only version input; no Git tag is needed. The script writes to `dist/`:
+
+- `terraform-provider-bonez_0.1.0_<os>_<arch>.zip` for `darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64` and `windows_amd64`, each with the binary, `LICENSE` and `README.md`;
+- `terraform-provider-bonez_0.1.0_manifest.json`, a copy of [the registry manifest](terraform-registry-manifest.json);
+- `terraform-provider-bonez_0.1.0_SHA256SUMS`, which covers the zips and the manifest.
+
+It then builds again from a fresh clone and compares checksums, installs from a temporary filesystem mirror with no development override, imports the skill and rig examples against the offline fixture, checks that a second plan is empty and that a changed archive is refused. It never contacts a Bonez workspace.
+
+To install the packages yourself, copy the zips into `<mirror>/registry.terraform.io/bonez-io/bonez/`, select that directory with a [`filesystem_mirror`](https://developer.hashicorp.com/terraform/cli/config/config-file#explicit-installation-method-configuration) or `terraform init -plugin-dir=<mirror>`, and set `version = "0.1.0"`. A `provider_installation` block that has only a `filesystem_mirror` stops every other provider from installing (so does `-plugin-dir` for that `init`), so write the block to a temporary file and select it with `TF_CLI_CONFIG_FILE` instead of editing your own CLI configuration. A pre-release such as `v0.1.0-rc.1` is only selected by an exact version constraint (`version = "0.1.0-rc.1"`).
+
 ## Configure the provider
 
 The provider resolves the API origin in this order:
