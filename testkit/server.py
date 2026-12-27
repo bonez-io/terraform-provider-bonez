@@ -79,6 +79,9 @@ class Handler(BaseHTTPRequestHandler):
         """Answer one skill or rig read with an unconfirmed failure. Workspace checks never use it up."""
         if self.command != 'GET' or not self.server.fail_read:
             return False
+        if self.server.skip_reads:
+            self.server.skip_reads -= 1
+            return False
         status, code = self.server.fail_read
         self.server.fail_read = None
         self.reply(status, {'code': code})
@@ -237,6 +240,7 @@ def server(port, quiet=False):
     app.edit_next = None  # a method whose next workspace response body is passed through edit_reply
     app.edit_reply = None
     app.fail_read = None  # (status, code) for the next skill or rig read
+    app.skip_reads = 0  # how many skill or rig reads succeed before fail_read applies
     app.hide_reads = 0  # how many skill or rig reads still answer "not found" for a stored object
     app.skill_requests = []  # methods of skill requests in the bound workspace
     app.rows = {'from-repo': dict(name='from-repo', id='fixture-id', revision=1, read_only=True,

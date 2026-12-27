@@ -73,6 +73,21 @@ func skillNotFound(err error) bool {
 	return errors.As(err, &problem) && problem.Status == http.StatusNotFound && problem.Code == "skill_not_found"
 }
 
+// nameNotChecked explains a failed name lookup before a create. It is only a warning: Terraform sends the same requests
+// at plan and apply, and an error during apply can leave a replaced skill deleted or its state misplaced.
+func nameNotChecked(err error) string {
+	cause := "No valid response received."
+	var auth diag.Diagnostics
+	var problem *client.APIError
+	switch {
+	case authError(&auth, err):
+		cause = auth[0].Detail()
+	case errors.As(err, &problem):
+		cause = fmt.Sprintf("Workspace API: HTTP %d.", problem.Status)
+	}
+	return cause + " The lookup of this skill name failed, so a name that is already taken would not show up here. The create is still conditional: it fails without changing the existing skill if the name is taken."
+}
+
 func skillError(diags *diag.Diagnostics, operation string, err error) {
 	if authError(diags, err) {
 		return
