@@ -12,7 +12,7 @@ For an authorized live check, use a dedicated sandbox. Follow [Connect to your w
 
 ## Run contributor tests
 
-Use Go 1.25+, Python 3.10+ and Terraform CLI (tested with 1.13.4). From the repository root:
+Use Go 1.26+, Python 3.10+ and Terraform CLI (tested with 1.13.4). From the repository root:
 
 ```sh
 go mod download                         # once, public Go modules only
