@@ -103,10 +103,10 @@ class Rigs:
         match = http.headers.get('If-Match')
         create = http.headers.get('If-None-Match')
         if (row and (match != tag or create is not None)) or (not row and (create != '*' or match is not None)):
-            return http.reply(409, {'code': 'rig_precondition_failed'})
+            return http.reply(412, {'code': 'rig_precondition_failed'})
         if method == 'DELETE':
             if rig_id in self.referenced:
-                return http.reply(409, {'code': 'rig_referenced'})
+                return http.reply(409, {'code': 'rig_in_use'})
             del self.rows[rig_id]
             self.config_version += 1
             return http.reply(204)
