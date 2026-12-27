@@ -1,6 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
-  ]
+    "config:recommended",
+    "group:all",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "schedule": ["before 9am on Sunday"]
 }
