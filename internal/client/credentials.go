@@ -22,9 +22,9 @@ var (
 )
 
 var (
-	ErrInvalidClientID  = errors.New("client_id must be a service account ID (svc_ and 32 lowercase hex digits)")
-	ErrMissingSecret    = errors.New("client_secret must not be empty")
-	ErrWorkspaceChanged = errors.New("renewed token selects a different workspace")
+	ErrInvalidClientID     = errors.New("client_id must be a service account ID (svc_ and 32 lowercase hex digits)")
+	ErrMissingSecret       = errors.New("client_secret must not be empty")
+	ErrOrganizationChanged = errors.New("renewed token selects a different organization")
 )
 
 // TokenError is a failed client credentials exchange. Status is 0 without a response and 200 for a malformed one.
@@ -45,14 +45,14 @@ var errRejectedToken = errors.New("the renewal returned the rejected token")
 type clientCredentials struct {
 	id, secret string
 
-	mu          sync.Mutex
-	token       string
-	renewAt     time.Time // renew proactively from here
-	expiresAt   time.Time // the cached token is never used after this
-	retryAt     time.Time // after a failed renewal, a usable token is kept until this
-	lifetime    time.Duration
-	workspaceID string
-	renewing    *renewal
+	mu             sync.Mutex
+	token          string
+	renewAt        time.Time // renew proactively from here
+	expiresAt      time.Time // the cached token is never used after this
+	retryAt        time.Time // after a failed renewal, a usable token is kept until this
+	lifetime       time.Duration
+	organizationID string
+	renewing       *renewal
 }
 
 type renewal struct {
@@ -116,7 +116,7 @@ func (c *Client) bearer(ctx context.Context, rejected string) (string, error) {
 	}
 }
 
-// renew publishes a new token only after the workspace it selects has been verified.
+// renew publishes a new token only after the organization it selects has been verified.
 func (c *Client) renew(ctx context.Context, r *renewal) {
 	cc := c.credentials
 	start := time.Now()
@@ -130,11 +130,11 @@ func (c *Client) renew(ctx context.Context, r *renewal) {
 	}
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	if err == nil && cc.workspaceID != "" && w.ID != cc.workspaceID {
-		err = ErrWorkspaceChanged
+	if err == nil && cc.organizationID != "" && w.ID != cc.organizationID {
+		err = ErrOrganizationChanged
 	}
 	if err == nil {
-		cc.token, cc.workspaceID, cc.lifetime = token, w.ID, lifetime
+		cc.token, cc.organizationID, cc.lifetime = token, w.ID, lifetime
 		cc.renewAt = start.Add(lifetime - min(5*time.Minute, lifetime/10))
 		cc.expiresAt = start.Add(lifetime)
 		cc.retryAt = time.Time{}
@@ -152,10 +152,10 @@ func (c *Client) renew(ctx context.Context, r *renewal) {
 }
 
 // fallbackAllowed reports whether a failed renewal may keep using an unexpired token that was not rejected.
-// A workspace change, a pinned mismatch, or a refused grant never may.
+// An organization change, a pinned mismatch, or a refused grant never may.
 func fallbackAllowed(err error) bool {
 	var refused *TokenError
-	if errors.Is(err, ErrWorkspaceMismatch) || errors.Is(err, ErrWorkspaceChanged) {
+	if errors.Is(err, ErrOrganizationMismatch) || errors.Is(err, ErrOrganizationChanged) {
 		return false
 	}
 	return !errors.As(err, &refused) || (refused.Status != http.StatusBadRequest && refused.Status != http.StatusUnauthorized)

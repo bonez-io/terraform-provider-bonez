@@ -21,14 +21,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// TestMain clears BONEZ_URL and the client credentials so that a developer's shell cannot affect the tests.
+// TestMain clears BONEZ_URL, BONEZ_WORKSPACE_ID and the client credentials so that a developer's shell cannot affect the tests.
 func TestMain(m *testing.M) {
 	os.Unsetenv("BONEZ_URL")
+	os.Unsetenv("BONEZ_WORKSPACE_ID")
 	os.Unsetenv("BONEZ_CLIENT_ID")
 	os.Unsetenv("BONEZ_CLIENT_SECRET")
 	os.Exit(m.Run())
@@ -149,7 +151,7 @@ func assertOriginError(t *testing.T, resp provider.ConfigureResponse) {
 
 func TestConfigureDefaultsURL(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 
 	assertClient(t, configureProvider(t, nullString(), nullString()))
@@ -157,7 +159,7 @@ func TestConfigureDefaultsURL(t *testing.T) {
 
 func TestConfigureRejectsRenamedURLVariable(t *testing.T) {
 	setEnv(t, "BONEZ_URL", "https://qa.gateway.bonez.io", false)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 
 	for name, baseEnv := range map[string]string{"unset": "", "whitespace": "  "} {
@@ -184,7 +186,7 @@ func TestConfigureRejectsRenamedURLVariable(t *testing.T) {
 
 func TestConfigureTreatsEmptyTokenAsUnset(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 
 	assertClient(t, configureProvider(t, nullString(), stringValue("")))
@@ -192,7 +194,7 @@ func TestConfigureTreatsEmptyTokenAsUnset(t *testing.T) {
 
 func TestConfigureRequiresToken(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "", true)
 
 	resp := configureProvider(t, nullString(), nullString())
@@ -208,7 +210,7 @@ func TestConfigureRequiresToken(t *testing.T) {
 
 func TestConfigureValidatesEnvURL(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "http://gateway.bonez.io", false)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 
 	assertOriginError(t, configureProvider(t, nullString(), nullString()))
@@ -216,7 +218,7 @@ func TestConfigureValidatesEnvURL(t *testing.T) {
 
 func TestConfigureUsesBaseURLArgument(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 
 	t.Run("plain HTTP non-loopback is rejected", func(t *testing.T) {
@@ -234,7 +236,7 @@ func TestConfigureUsesBaseURLArgument(t *testing.T) {
 
 func TestConfigureRejectsUnknownValues(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 	unknown := tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
 
@@ -250,8 +252,8 @@ func TestConfigureRejectsUnknownValues(t *testing.T) {
 			t.Fatalf("summary = %q", d.Summary())
 		}
 	})
-	t.Run("unknown workspace_id", func(t *testing.T) {
-		resp := configureProviderWith(t, map[string]tftypes.Value{"workspace_id": unknown})
+	t.Run("unknown organization_id", func(t *testing.T) {
+		resp := configureProviderWith(t, map[string]tftypes.Value{"organization_id": unknown})
 		if d := onlyError(t, resp.Diagnostics); d.Summary() != "Unknown Bonez configuration" {
 			t.Fatalf("summary = %q", d.Summary())
 		}
@@ -260,7 +262,7 @@ func TestConfigureRejectsUnknownValues(t *testing.T) {
 
 func TestConfigureTreatsWhitespaceTokenAsUnset(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
 
 	resp := configureProvider(t, nullString(), stringValue("  "))
@@ -269,7 +271,7 @@ func TestConfigureTreatsWhitespaceTokenAsUnset(t *testing.T) {
 
 func TestConfigureWhitespaceEnvTokenRequiresToken(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "  ", false)
 
 	d := onlyError(t, configureProvider(t, nullString(), nullString()).Diagnostics)
@@ -307,7 +309,7 @@ func TestResolveToken(t *testing.T) {
 	}
 }
 
-func TestResolveWorkspaceID(t *testing.T) {
+func TestResolveOrganizationID(t *testing.T) {
 	cases := []struct {
 		name       string
 		env        string
@@ -324,10 +326,141 @@ func TestResolveWorkspaceID(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			setEnv(t, "BONEZ_WORKSPACE_ID", tc.env, tc.envUnset)
-			if got := resolveWorkspaceID(tc.configured); got != tc.want {
-				t.Fatalf("resolveWorkspaceID() = %q, want %q", got, tc.want)
+			setEnv(t, "BONEZ_ORGANIZATION_ID", tc.env, tc.envUnset)
+			if got := resolveOrganizationID(tc.configured); got != tc.want {
+				t.Fatalf("resolveOrganizationID() = %q, want %q", got, tc.want)
 			}
+		})
+	}
+}
+
+// TestRenamedWorkspaceVariable checks that BONEZ_WORKSPACE_ID cannot silently skip the organization check, and that a conflict fails before any request.
+func TestRenamedWorkspaceVariable(t *testing.T) {
+	setEnv(t, "BONEZ_BASE_URL", "", true)
+	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
+	server, requests := workspaceServer(t, http.StatusOK, "org-123")
+	baseURL := stringValue(server.URL)
+
+	cases := []struct {
+		name         string
+		env          map[string]string // absent keys are unset
+		arg          tftypes.Value
+		wantErr      bool
+		wantRequests int32
+	}{
+		{"only the renamed variable fails", map[string]string{"BONEZ_WORKSPACE_ID": "org-123"}, nullString(), true, 0},
+		{"renamed variable differing from the new one fails", map[string]string{"BONEZ_WORKSPACE_ID": "org-123", "BONEZ_ORGANIZATION_ID": "org-456"}, nullString(), true, 0},
+		{"blank new variable does not match the renamed one", map[string]string{"BONEZ_WORKSPACE_ID": "org-123", "BONEZ_ORGANIZATION_ID": " "}, nullString(), true, 0},
+		{"both variables equal pass", map[string]string{"BONEZ_WORKSPACE_ID": "org-123", "BONEZ_ORGANIZATION_ID": "org-123"}, nullString(), false, 1},
+		{"argument wins over the renamed variable", map[string]string{"BONEZ_WORKSPACE_ID": "org-456"}, stringValue("org-123"), false, 1},
+		{"argument wins over both variables", map[string]string{"BONEZ_WORKSPACE_ID": "org-456", "BONEZ_ORGANIZATION_ID": "org-789"}, stringValue("org-123"), false, 1},
+		{"whitespace renamed variable is unset", map[string]string{"BONEZ_WORKSPACE_ID": "  "}, nullString(), false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{"BONEZ_WORKSPACE_ID", "BONEZ_ORGANIZATION_ID"} {
+				value, ok := tc.env[key]
+				setEnv(t, key, value, !ok)
+			}
+			requests.Store(0)
+			resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "organization_id": tc.arg})
+			if tc.wantErr {
+				d := onlyError(t, resp.Diagnostics)
+				if d.Summary() != "Invalid Bonez configuration" || !strings.Contains(d.Detail(), "BONEZ_WORKSPACE_ID was renamed to BONEZ_ORGANIZATION_ID. It is not used") {
+					t.Fatalf("diagnostic = %q: %q", d.Summary(), d.Detail())
+				}
+				if strings.Contains(d.Detail(), "org-") {
+					t.Fatalf("detail %q must not print a value", d.Detail())
+				}
+				if resp.ResourceData != nil || resp.DataSourceData != nil {
+					t.Fatal("client configured despite the error")
+				}
+			} else {
+				assertClient(t, resp)
+			}
+			if n := requests.Load(); n != tc.wantRequests {
+				t.Fatalf("requests = %d, want %d", n, tc.wantRequests)
+			}
+		})
+	}
+}
+
+// upgradeV0 runs the version 0 upgrader of r over saved values; attributes that saved leaves out are null.
+func upgradeV0(t *testing.T, r resource.Resource, saved map[string]tftypes.Value) map[string]tftypes.Value {
+	t.Helper()
+	ctx := context.Background()
+	upgrader := r.(resource.ResourceWithUpgradeState).UpgradeState(ctx)[0]
+	var current resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &current)
+	prior := upgrader.PriorSchema.Type().TerraformType(ctx).(tftypes.Object)
+	values := map[string]tftypes.Value{}
+	for name, typ := range prior.AttributeTypes {
+		values[name] = tftypes.NewValue(typ, nil)
+	}
+	for name, v := range saved {
+		values[name] = v
+	}
+	req := resource.UpgradeStateRequest{State: &tfsdk.State{Schema: *upgrader.PriorSchema, Raw: tftypes.NewValue(prior, values)}}
+	resp := resource.UpgradeStateResponse{State: tfsdk.State{Schema: current.Schema}}
+	upgrader.StateUpgrader(ctx, req, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("upgrade diagnostics: %v", resp.Diagnostics)
+	}
+	var out map[string]tftypes.Value
+	if err := resp.State.Raw.As(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// withValue returns a copy of values with name set to value.
+func withValue(values map[string]tftypes.Value, name string, value tftypes.Value) map[string]tftypes.Value {
+	out := map[string]tftypes.Value{name: value}
+	for key, v := range values {
+		if key != name {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+func assertSameState(t *testing.T, got, want map[string]tftypes.Value) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("upgraded attributes = %v, want %v", got, want)
+	}
+	for name, v := range want {
+		if g, ok := got[name]; !ok || !g.Equal(v) {
+			t.Fatalf("%s = %v, want %v", name, g, v)
+		}
+	}
+}
+
+// TestUpgradeStateV0 checks that the saved binding moves to organization_id and nothing else changes.
+func TestUpgradeStateV0(t *testing.T) {
+	skill := map[string]tftypes.Value{
+		"name": stringValue("review"), "description": stringValue("Reviewed"), "body": stringValue("Body"),
+		"id": stringValue("skill-1"), "read_only": tftypes.NewValue(tftypes.Bool, false),
+		"revision": tftypes.NewValue(tftypes.Number, 3), "etag": stringValue(`"v3"`),
+	}
+	rig := map[string]tftypes.Value{
+		"rig_id": stringValue("review-rig"), "spec_json": stringValue("{}"), "etag": stringValue(`"v1"`),
+		"ready":          tftypes.NewValue(tftypes.Bool, true),
+		"blocked_models": tftypes.NewValue(tftypes.List{ElementType: tftypes.String}, []tftypes.Value{stringValue("gpt")}),
+	}
+	resources := []struct {
+		name  string
+		res   resource.Resource
+		saved map[string]tftypes.Value
+	}{{"skill", &skillResource{}, skill}, {"rig", &rigResource{}, rig}}
+	for _, r := range resources {
+		t.Run(r.name+" keeps the binding and other values", func(t *testing.T) {
+			saved := withValue(r.saved, "workspace_id", stringValue("org_saved"))
+			assertSameState(t, upgradeV0(t, r.res, saved), withValue(r.saved, "organization_id", stringValue("org_saved")))
+		})
+		t.Run(r.name+" keeps a null binding null", func(t *testing.T) {
+			saved := withValue(r.saved, "workspace_id", nullString())
+			assertSameState(t, upgradeV0(t, r.res, saved), withValue(r.saved, "organization_id", nullString()))
 		})
 	}
 }
@@ -353,7 +486,7 @@ func workspaceServer(t *testing.T, status int, id string) (*httptest.Server, *at
 func TestConfigurePinsWorkspace(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
 	setEnv(t, "BONEZ_TOKEN", "fixture-admin", false)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	server, requests := workspaceServer(t, http.StatusOK, "ws-123")
 	baseURL := stringValue(server.URL)
 
@@ -366,24 +499,24 @@ func TestConfigurePinsWorkspace(t *testing.T) {
 	})
 	t.Run("matching argument passes", func(t *testing.T) {
 		requests.Store(0)
-		assertClient(t, configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "workspace_id": stringValue("ws-123")}))
+		assertClient(t, configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "organization_id": stringValue("ws-123")}))
 		if n := requests.Load(); n != 1 {
 			t.Fatalf("requests = %d, want 1", n)
 		}
 	})
-	t.Run("mismatched argument is attributed to workspace_id", func(t *testing.T) {
+	t.Run("mismatched argument is attributed to organization_id", func(t *testing.T) {
 		requests.Store(0)
-		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "workspace_id": stringValue("ws-456")})
+		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "organization_id": stringValue("ws-456")})
 		if resp.ResourceData != nil || resp.DataSourceData != nil {
 			t.Fatalf("data set on mismatch: %T, %T", resp.ResourceData, resp.DataSourceData)
 		}
 		d := onlyError(t, resp.Diagnostics)
-		if d.Summary() != "Bonez workspace mismatch" {
+		if d.Summary() != "Bonez organization mismatch" {
 			t.Fatalf("summary = %q", d.Summary())
 		}
 		pd, ok := d.(diag.DiagnosticWithPath)
-		if !ok || !pd.Path().Equal(path.Root("workspace_id")) {
-			t.Fatalf("diagnostic path = %v, want workspace_id", d)
+		if !ok || !pd.Path().Equal(path.Root("organization_id")) {
+			t.Fatalf("diagnostic path = %v, want organization_id", d)
 		}
 		if strings.Contains(d.Detail(), "ws-123") {
 			t.Fatalf("detail %q must not echo the server workspace", d.Detail())
@@ -393,24 +526,24 @@ func TestConfigurePinsWorkspace(t *testing.T) {
 		}
 	})
 	t.Run("mismatched environment alone is rejected", func(t *testing.T) {
-		setEnv(t, "BONEZ_WORKSPACE_ID", "ws-456", false)
+		setEnv(t, "BONEZ_ORGANIZATION_ID", "ws-456", false)
 		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL})
-		if d := onlyError(t, resp.Diagnostics); d.Summary() != "Bonez workspace mismatch" {
+		if d := onlyError(t, resp.Diagnostics); d.Summary() != "Bonez organization mismatch" {
 			t.Fatalf("summary = %q", d.Summary())
 		}
 	})
 	t.Run("argument wins over mismatched environment", func(t *testing.T) {
-		setEnv(t, "BONEZ_WORKSPACE_ID", "ws-456", false)
-		assertClient(t, configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "workspace_id": stringValue("ws-123")}))
+		setEnv(t, "BONEZ_ORGANIZATION_ID", "ws-456", false)
+		assertClient(t, configureProviderWith(t, map[string]tftypes.Value{"base_url": baseURL, "organization_id": stringValue("ws-123")}))
 	})
 	t.Run("unauthorized lookup is not a mismatch", func(t *testing.T) {
 		unauthorized, _ := workspaceServer(t, http.StatusUnauthorized, "")
-		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": stringValue(unauthorized.URL), "workspace_id": stringValue("ws-123")})
+		resp := configureProviderWith(t, map[string]tftypes.Value{"base_url": stringValue(unauthorized.URL), "organization_id": stringValue("ws-123")})
 		if resp.ResourceData != nil {
 			t.Fatalf("ResourceData = %T, want nil on error", resp.ResourceData)
 		}
 		d := onlyError(t, resp.Diagnostics)
-		if d.Summary() != "Cannot verify Bonez workspace" {
+		if d.Summary() != "Cannot verify Bonez organization" {
 			t.Fatalf("summary = %q", d.Summary())
 		}
 		if !strings.Contains(d.Detail(), "HTTP 401") {
@@ -473,8 +606,8 @@ func TestResolveCredentials(t *testing.T) {
 	}
 }
 
-// tokenGateway serves the token route with the given status and body, and the workspace route for workspaceID.
-func tokenGateway(t *testing.T, status int, body, workspaceID string) *httptest.Server {
+// tokenGateway serves the token route with the given status and body, and the workspace route for organizationID.
+func tokenGateway(t *testing.T, status int, body, organizationID string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -483,7 +616,7 @@ func tokenGateway(t *testing.T, status int, body, workspaceID string) *httptest.
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(body))
 		case "/api/v1alpha1/workspace":
-			_, _ = w.Write([]byte(`{"id":"` + workspaceID + `","slug":"example"}`))
+			_, _ = w.Write([]byte(`{"id":"` + organizationID + `","slug":"example"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -494,7 +627,7 @@ func tokenGateway(t *testing.T, status int, body, workspaceID string) *httptest.
 
 func TestConfigureClientCredentials(t *testing.T) {
 	setEnv(t, "BONEZ_BASE_URL", "", true)
-	setEnv(t, "BONEZ_WORKSPACE_ID", "", true)
+	setEnv(t, "BONEZ_ORGANIZATION_ID", "", true)
 	setEnv(t, "BONEZ_TOKEN", "", true)
 	pair := map[string]tftypes.Value{"client_id": stringValue(testClientID), "client_secret": stringValue("secret")}
 
@@ -558,8 +691,8 @@ func TestAuthErrorMessages(t *testing.T) {
 		{"malformed", &client.TokenError{Status: 200}, "Cannot authenticate to Bonez", "invalid token response"},
 		{"redirect", &client.TokenError{Status: 302}, "Cannot authenticate to Bonez", "may not serve client credentials"},
 		{"not found", &client.TokenError{Status: 404}, "Cannot authenticate to Bonez", "may not serve client credentials"},
-		{"workspace changed", client.ErrWorkspaceChanged, "Bonez workspace changed", "fresh plan"},
-		{"workspace mismatch", client.ErrWorkspaceMismatch, "Bonez workspace mismatch", "workspace_id"},
+		{"workspace changed", client.ErrOrganizationChanged, "Bonez organization changed", "fresh plan"},
+		{"workspace mismatch", client.ErrOrganizationMismatch, "Bonez organization mismatch", "organization_id"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -681,7 +814,7 @@ func TestRenewalFailureIsNotReportedAsUnknownOutcome(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				bound, err := c.BindWorkspace(ctx)
+				bound, err := c.BindOrganization(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -734,7 +867,7 @@ func TestFirstSignInReportsWorkspaceStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = c.BindWorkspace(context.Background())
+			_, err = c.BindOrganization(context.Background())
 			var diags diag.Diagnostics
 			workspaceError(&diags, err)
 			if d := onlyError(t, diags); !strings.Contains(d.Detail(), "workspace check returned HTTP "+mode) {
@@ -754,7 +887,7 @@ func TestResendConnectionDropIsNotRenewalFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bound, err := c.BindWorkspace(ctx)
+	bound, err := c.BindOrganization(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

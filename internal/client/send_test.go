@@ -25,7 +25,7 @@ func TestNotSentError(t *testing.T) {
 		}
 		c.http.Transport = transport
 		c.http.Timeout = 300 * time.Millisecond
-		_, err = (&BoundClient{client: c, WorkspaceID: "ws-123"}).Create(context.Background(), "review", Spec{})
+		_, err = (&BoundClient{client: c, OrganizationID: "ws-123"}).Create(context.Background(), "review", Spec{})
 		if err == nil {
 			t.Fatal("expected an error")
 		}

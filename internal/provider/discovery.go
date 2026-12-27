@@ -23,7 +23,7 @@ func discoverySources() []func() datasource.DataSource {
 	number := schema.Int64Attribute{Computed: true}
 	return []func() datasource.DataSource{
 		discovery("workspace", "", map[string]schema.Attribute{
-			"id": text, "slug": text,
+			"id": schema.StringAttribute{Computed: true, Description: "The `id` returned by `GET /workspace`. The provider uses it as the organization ID."}, "slug": text,
 		}, func(c *client.Client, ctx context.Context, _ string) (client.Workspace, error) {
 			return c.Workspace(ctx)
 		}),
@@ -108,13 +108,13 @@ func (d *discoverySource[T]) Read(ctx context.Context, req datasource.ReadReques
 		detail := "The workspace API did not return a valid response."
 		switch {
 		case errors.Is(err, client.ErrNoMatch):
-			detail = "No visible match. Check the workspace, permissions and exact " + d.key + "."
+			detail = "No visible match. Check the organization, permissions and exact " + d.key + "."
 		case errors.Is(err, client.ErrAmbiguous):
 			detail = "Multiple visible matches. The " + d.key + " must be unique."
 		case errors.Is(err, client.ErrInvalidPage):
 			detail = "Invalid discovery page or repeated cursor."
 		case errors.As(err, &problem):
-			detail = fmt.Sprintf("Workspace API: HTTP %d. Check the workspace and token permissions.", problem.Status)
+			detail = fmt.Sprintf("Workspace API: HTTP %d. Check the organization and token permissions.", problem.Status)
 			if problem.Status == http.StatusForbidden {
 				detail += " Service accounts need the workspace.read or workspace.terraform grant."
 			}

@@ -23,6 +23,7 @@ import (
 var _ resource.ResourceWithConfigure = &skillResource{}
 var _ resource.ResourceWithImportState = &skillResource{}
 var _ resource.ResourceWithModifyPlan = &skillResource{}
+var _ resource.ResourceWithUpgradeState = &skillResource{}
 
 type skillResource struct{ workspaceResource }
 
@@ -31,23 +32,41 @@ func (*skillResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 }
 
 func (*skillResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
+	resp.Schema = schema.Schema{Version: 1, Attributes: map[string]schema.Attribute{
 		"name": schema.StringAttribute{
 			Required: true, Validators: []validator.String{nameRule},
 			PlanModifiers: []planmodifier.String{immutableKey{}},
 		},
-		"description":  schema.StringAttribute{Required: true, Validators: []validator.String{textRule(1000)}},
-		"body":         schema.StringAttribute{Required: true, Validators: []validator.String{textRule(50000)}},
-		"id":           schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+		"description":     schema.StringAttribute{Required: true, Validators: []validator.String{textRule(1000)}},
+		"body":            schema.StringAttribute{Required: true, Validators: []validator.String{textRule(50000)}},
+		"id":              schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+		"organization_id": schema.StringAttribute{Computed: true, Description: "Organization ID pinned at plan or import."},
+		"read_only":       schema.BoolAttribute{Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}},
+		"revision":        schema.Int64Attribute{Computed: true},
+		"etag":            schema.StringAttribute{Computed: true},
+	}}
+}
+
+func (*skillResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {PriorSchema: skillSchemaV0(), StateUpgrader: upgradeOrganization}}
+}
+
+// skillSchemaV0 is the frozen version 0 shape. Validators and plan modifiers do not affect how saved state is decoded, so they are omitted.
+func skillSchemaV0() *schema.Schema {
+	return &schema.Schema{Attributes: map[string]schema.Attribute{
+		"name":         schema.StringAttribute{Required: true},
+		"description":  schema.StringAttribute{Required: true},
+		"body":         schema.StringAttribute{Required: true},
+		"id":           schema.StringAttribute{Computed: true},
 		"workspace_id": schema.StringAttribute{Computed: true, Description: "Authenticated workspace ID pinned at plan or import."},
-		"read_only":    schema.BoolAttribute{Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}},
+		"read_only":    schema.BoolAttribute{Computed: true},
 		"revision":     schema.Int64Attribute{Computed: true},
 		"etag":         schema.StringAttribute{Computed: true},
 	}}
 }
 
 func (r *skillResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	skills := r.planWorkspace(ctx, req, resp)
+	skills := r.planOrganization(ctx, req, resp)
 	if skills == nil || resp.Diagnostics.HasError() || !req.State.Raw.IsNull() {
 		return
 	}
@@ -62,11 +81,11 @@ func (r *skillResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	case err != nil:
 		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill name not checked", nameNotChecked(err))
 	case *skill.ReadOnly:
-		// Terraform sends identical requests at plan and apply, so a saved plan's workspace cannot be compared here.
-		detail := fmt.Sprintf("A repository-managed skill has this name in workspace %s, which the credentials select. If you are applying a saved plan that was made for another workspace, restore the original credentials. Otherwise edit the skill in Git, or read it with the bonez_skill data source.", skills.WorkspaceID)
+		// Terraform sends identical requests at plan and apply, so a saved plan's organization cannot be compared here.
+		detail := fmt.Sprintf("A repository-managed skill has this name in organization %s, which the credentials select. If you are applying a saved plan that was made for another organization, restore the original credentials. Otherwise edit the skill in Git, or read it with the bonez_skill data source.", skills.OrganizationID)
 		resp.Diagnostics.AddAttributeError(path.Root("name"), "Bonez skill is managed in a repository", detail)
 	default:
-		detail := fmt.Sprintf("An editable skill with this name exists in workspace %s, so the apply fails with HTTP 412 unless this run deletes that skill first. To adopt it, verify the skill and who manages it, then import it by name. If another block already manages it, remove the new block. If the skill is tainted and being replaced, this warning is expected. If only the address changed, stop and add a moved block: without one, the old skill can be deleted and not recreated. If that is the wrong workspace, stop and check the credentials.", skills.WorkspaceID)
+		detail := fmt.Sprintf("An editable skill with this name exists in organization %s, so the apply fails with HTTP 412 unless this run deletes that skill first. To adopt it, verify the skill and who manages it, then import it by name. If another block already manages it, remove the new block. If the skill is tainted and being replaced, this warning is expected. If only the address changed, stop and add a moved block: without one, the old skill can be deleted and not recreated. If that is the wrong organization, stop and check the credentials.", skills.OrganizationID)
 		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill already exists", detail)
 	}
 }
@@ -80,16 +99,16 @@ func (r *skillResource) ImportState(ctx context.Context, req resource.ImportStat
 }
 
 // Name is the lookup key, not the identity. Only create and import start without an ID.
-func saveManaged(ctx context.Context, state *tfsdk.State, diags *diag.Diagnostics, workspaceID, priorID string, skill client.Skill) {
+func saveManaged(ctx context.Context, state *tfsdk.State, diags *diag.Diagnostics, organizationID, priorID string, skill client.Skill) {
 	if priorID != "" && priorID != skill.ID {
-		diags.AddError("Bonez skill was replaced", "The same name now has a different ID. Verify the workspace and replacement before removing the old state binding and reimporting by name.")
+		diags.AddError("Bonez skill was replaced", "The same name now has a different ID. Verify the organization and replacement before removing the old state binding and reimporting by name.")
 		return
 	}
 	if *skill.ReadOnly {
 		diags.AddError("Read-only Bonez skill", "Use the bonez_skill data source for a repository-managed skill and edit it in Git.")
 		return
 	}
-	diags.Append(state.Set(ctx, skillState(workspaceID, skill))...)
+	diags.Append(state.Set(ctx, skillState(organizationID, skill))...)
 }
 
 // skillMatchesPlan reports whether a skill read back after an uncertain create can be saved as that create.
@@ -103,7 +122,7 @@ func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, plan.WorkspaceID)
+	skills := boundOrganization(ctx, r.client, &resp.Diagnostics, plan.OrganizationID)
 	if skills == nil {
 		return
 	}
@@ -121,7 +140,7 @@ func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, 
 		skillError(&resp.Diagnostics, "create", err)
 		return
 	}
-	saveManaged(ctx, &resp.State, &resp.Diagnostics, skills.WorkspaceID, "", skill)
+	saveManaged(ctx, &resp.State, &resp.Diagnostics, skills.OrganizationID, "", skill)
 }
 
 func (r *skillResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -130,7 +149,7 @@ func (r *skillResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
+	skills := boundOrganization(ctx, r.client, &resp.Diagnostics, prior.OrganizationID)
 	if skills == nil {
 		return
 	}
@@ -143,7 +162,7 @@ func (r *skillResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		skillError(&resp.Diagnostics, "read", err)
 		return
 	}
-	saveManaged(ctx, &resp.State, &resp.Diagnostics, skills.WorkspaceID, prior.ID.ValueString(), skill)
+	saveManaged(ctx, &resp.State, &resp.Diagnostics, skills.OrganizationID, prior.ID.ValueString(), skill)
 }
 
 func (r *skillResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -153,7 +172,7 @@ func (r *skillResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID, plan.WorkspaceID)
+	skills := boundOrganization(ctx, r.client, &resp.Diagnostics, prior.OrganizationID, plan.OrganizationID)
 	if skills == nil {
 		return
 	}
@@ -163,7 +182,7 @@ func (r *skillResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		skillError(&resp.Diagnostics, "update", err)
 		return
 	}
-	saveManaged(ctx, &resp.State, &resp.Diagnostics, skills.WorkspaceID, prior.ID.ValueString(), skill)
+	saveManaged(ctx, &resp.State, &resp.Diagnostics, skills.OrganizationID, prior.ID.ValueString(), skill)
 }
 
 func (r *skillResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -172,7 +191,7 @@ func (r *skillResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	skills := boundWorkspace(ctx, r.client, &resp.Diagnostics, prior.WorkspaceID)
+	skills := boundOrganization(ctx, r.client, &resp.Diagnostics, prior.OrganizationID)
 	if skills == nil {
 		return
 	}

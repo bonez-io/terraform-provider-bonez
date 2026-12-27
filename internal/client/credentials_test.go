@@ -287,7 +287,7 @@ func TestDueTokenIsRenewedBeforeUse(t *testing.T) {
 	api := newFakeAPI(t)
 	c := api.client(t)
 	ctx := context.Background()
-	if _, err := c.BindWorkspace(ctx); err != nil {
+	if _, err := c.BindOrganization(ctx); err != nil {
 		t.Fatal(err)
 	}
 	forceRenewal(c)
@@ -316,7 +316,7 @@ func TestUnauthorizedRetriesOnceWithIdenticalRequest(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newFakeAPI(t)
-			bound, err := api.client(t).BindWorkspace(ctx)
+			bound, err := api.client(t).BindOrganization(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -343,7 +343,7 @@ func TestUnauthorizedRetriesOnceWithIdenticalRequest(t *testing.T) {
 func TestSecondUnauthorizedIsAnError(t *testing.T) {
 	ctx := context.Background()
 	api := newFakeAPI(t)
-	bound, err := api.client(t).BindWorkspace(ctx)
+	bound, err := api.client(t).BindOrganization(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestNonRetryableFailuresSendOnce(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newFakeAPI(t)
-			bound, err := api.client(t).BindWorkspace(ctx)
+			bound, err := api.client(t).BindOrganization(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -410,15 +410,15 @@ func TestRenewedTokenForAnotherWorkspaceNeverWrites(t *testing.T) {
 		name, expected string
 		want           error
 	}{
-		{"first workspace", "", ErrWorkspaceChanged},
-		{"pinned workspace", "ws-123", ErrWorkspaceMismatch},
+		{"first workspace", "", ErrOrganizationChanged},
+		{"pinned workspace", "ws-123", ErrOrganizationMismatch},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newFakeAPI(t)
 			c := api.client(t)
-			c.ExpectWorkspace(tc.expected)
-			bound, err := c.BindWorkspace(ctx)
+			c.ExpectOrganization(tc.expected)
+			bound, err := c.BindOrganization(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -517,7 +517,7 @@ func TestFailedEarlyRenewalKeepsUnexpiredToken(t *testing.T) {
 	t.Run("transient failure uses the cached token and backs off", func(t *testing.T) {
 		api := newFakeAPI(t)
 		c := api.client(t)
-		if _, err := c.BindWorkspace(ctx); err != nil {
+		if _, err := c.BindOrganization(ctx); err != nil {
 			t.Fatal(err)
 		}
 		api.set(func(f *fakeAPI) { f.tokenStatus = http.StatusServiceUnavailable })
@@ -544,7 +544,7 @@ func TestFailedEarlyRenewalKeepsUnexpiredToken(t *testing.T) {
 	})
 	t.Run("a token rejected by a request is never kept", func(t *testing.T) {
 		api := newFakeAPI(t)
-		bound, err := api.client(t).BindWorkspace(ctx)
+		bound, err := api.client(t).BindOrganization(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -559,7 +559,7 @@ func TestFailedEarlyRenewalKeepsUnexpiredToken(t *testing.T) {
 		t.Run(fmt.Sprintf("token route refusal %d is never kept", status), func(t *testing.T) {
 			api := newFakeAPI(t)
 			c := api.client(t)
-			if _, err := c.BindWorkspace(ctx); err != nil {
+			if _, err := c.BindOrganization(ctx); err != nil {
 				t.Fatal(err)
 			}
 			api.set(func(f *fakeAPI) { f.tokenStatus = status })
@@ -573,32 +573,32 @@ func TestFailedEarlyRenewalKeepsUnexpiredToken(t *testing.T) {
 	t.Run("workspace change is never kept", func(t *testing.T) {
 		api := newFakeAPI(t)
 		c := api.client(t)
-		if _, err := c.BindWorkspace(ctx); err != nil {
+		if _, err := c.BindOrganization(ctx); err != nil {
 			t.Fatal(err)
 		}
 		api.set(func(f *fakeAPI) { f.workspace = "ws-456" })
 		forceRenewal(c)
-		if _, err := c.Workspace(ctx); !errors.Is(err, ErrWorkspaceChanged) {
-			t.Fatalf("Workspace() error = %v, want ErrWorkspaceChanged", err)
+		if _, err := c.Workspace(ctx); !errors.Is(err, ErrOrganizationChanged) {
+			t.Fatalf("Workspace() error = %v, want ErrOrganizationChanged", err)
 		}
 	})
 	t.Run("pinned workspace mismatch is never kept", func(t *testing.T) {
 		api := newFakeAPI(t)
 		c := api.client(t)
-		c.ExpectWorkspace("ws-123")
-		if _, err := c.BindWorkspace(ctx); err != nil {
+		c.ExpectOrganization("ws-123")
+		if _, err := c.BindOrganization(ctx); err != nil {
 			t.Fatal(err)
 		}
 		api.set(func(f *fakeAPI) { f.workspace = "ws-456" })
 		forceRenewal(c)
-		if _, err := c.Workspace(ctx); !errors.Is(err, ErrWorkspaceMismatch) {
-			t.Fatalf("Workspace() error = %v, want ErrWorkspaceMismatch", err)
+		if _, err := c.Workspace(ctx); !errors.Is(err, ErrOrganizationMismatch) {
+			t.Fatalf("Workspace() error = %v, want ErrOrganizationMismatch", err)
 		}
 	})
 	t.Run("failed verification of the new token keeps the cached token", func(t *testing.T) {
 		api := newFakeAPI(t)
 		c := api.client(t)
-		if _, err := c.BindWorkspace(ctx); err != nil {
+		if _, err := c.BindOrganization(ctx); err != nil {
 			t.Fatal(err)
 		}
 		api.set(func(f *fakeAPI) { f.failNew = true })
@@ -610,7 +610,7 @@ func TestFailedEarlyRenewalKeepsUnexpiredToken(t *testing.T) {
 	t.Run("an expired token is never kept", func(t *testing.T) {
 		api := newFakeAPI(t)
 		c := api.client(t)
-		if _, err := c.BindWorkspace(ctx); err != nil {
+		if _, err := c.BindOrganization(ctx); err != nil {
 			t.Fatal(err)
 		}
 		api.set(func(f *fakeAPI) { f.tokenStatus = http.StatusServiceUnavailable })
@@ -681,7 +681,7 @@ func TestRejectedCallerNeverGetsItsTokenBack(t *testing.T) {
 	ctx := context.Background()
 	api := newFakeAPI(t)
 	c := api.client(t)
-	if _, err := c.BindWorkspace(ctx); err != nil {
+	if _, err := c.BindOrganization(ctx); err != nil {
 		t.Fatal(err)
 	}
 	old := cachedToken(c)
@@ -720,7 +720,7 @@ func TestRenewalReturningTheRejectedTokenIsAnError(t *testing.T) {
 	ctx := context.Background()
 	api := newFakeAPI(t)
 	c := api.client(t)
-	if _, err := c.BindWorkspace(ctx); err != nil {
+	if _, err := c.BindOrganization(ctx); err != nil {
 		t.Fatal(err)
 	}
 	old := cachedToken(c)
@@ -749,7 +749,7 @@ func TestRefusedRenewalAfterFallbackNeverServesOldToken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newFakeAPI(t)
 			c := api.client(t)
-			if _, err := c.BindWorkspace(ctx); err != nil {
+			if _, err := c.BindOrganization(ctx); err != nil {
 				t.Fatal(err)
 			}
 			api.set(func(f *fakeAPI) { f.tokenStatus = http.StatusServiceUnavailable })
@@ -784,7 +784,7 @@ func TestFallbackBackOffScalesWithLifetime(t *testing.T) {
 			api := newFakeAPI(t)
 			api.set(func(f *fakeAPI) { f.lifetime = tc.lifetime })
 			c := api.client(t)
-			if _, err := c.BindWorkspace(ctx); err != nil {
+			if _, err := c.BindOrganization(ctx); err != nil {
 				t.Fatal(err)
 			}
 			api.set(func(f *fakeAPI) { f.tokenStatus = http.StatusServiceUnavailable })
