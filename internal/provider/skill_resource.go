@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -16,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 var _ resource.ResourceWithConfigure = &skillResource{}
@@ -42,6 +44,31 @@ func (*skillResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 		"revision":     schema.Int64Attribute{Computed: true},
 		"etag":         schema.StringAttribute{Computed: true},
 	}}
+}
+
+func (r *skillResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	skills := r.planWorkspace(ctx, req, resp)
+	if skills == nil || resp.Diagnostics.HasError() || !req.State.Raw.IsNull() {
+		return
+	}
+	var name types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("name"), &name)...)
+	if resp.Diagnostics.HasError() || name.IsUnknown() {
+		return
+	}
+	skill, err := skills.Get(ctx, name.ValueString())
+	switch {
+	case skillNotFound(err):
+	case err != nil:
+		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill name not checked", nameNotChecked(err))
+	case skill.ReadOnly:
+		// Terraform sends identical requests at plan and apply, so a saved plan's workspace cannot be compared here.
+		detail := fmt.Sprintf("A repository-managed skill has this name in workspace %s, which the credentials select. If you are applying a saved plan that was made for another workspace, restore the original credentials. Otherwise edit the skill in Git, or read it with the bonez_skill data source.", skills.WorkspaceID)
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Bonez skill is managed in a repository", detail)
+	default:
+		detail := fmt.Sprintf("An editable skill with this name exists in workspace %s, so the apply fails with HTTP 412 unless this run deletes that skill first. To adopt it, verify the skill and who manages it, then import it by name. If another block already manages it, remove the new block. If the skill is tainted and being replaced, this warning is expected. If only the address changed, stop and add a moved block: without one, the old skill can be deleted and not recreated. If that is the wrong workspace, stop and check the credentials.", skills.WorkspaceID)
+		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill already exists", detail)
+	}
 }
 
 func (r *skillResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

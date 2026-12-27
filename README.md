@@ -180,7 +180,7 @@ Each lookup requires one case-sensitive match. Agents and loops follow every `ne
 
 ## Manage and import a skill
 
-[examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, external edits, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
+[examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, external edits, name checks, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
 
 The resource requires an immutable `name` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `description` (1–1,000 characters) and `body` (1–50,000). Trim both text fields; the example uses `trimspace(file(...))`. The data source takes only `name` and can read repository-managed skills such as `from-repo`. Both expose `workspace_id`, `id`, `revision`, `etag` and `read_only`.
 
@@ -193,7 +193,22 @@ terraform import bonez_skill.review review-proposal
 terraform plan
 ```
 
-Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a name now points to a different ID, verify the workspace and replacement before using `terraform state rm bonez_skill.review` and importing again. Repository-owned skills must be edited in Git.
+Before a plan creates a skill, the provider looks up its name. Terraform plans again during apply, so the lookup runs again then. The lookup does not reserve the name. The conditional create with `If-None-Match: *` is the guard that decides the write.
+
+- No skill has the name: the create goes ahead.
+- A repository-managed skill has the name: planning fails. Edit it in Git, or read it with the data source. The error names the workspace the credentials select. The same error can appear when you apply a saved plan with another workspace's credentials, because Terraform does not show the provider the saved workspace at that point. Restore the original credentials, or set `workspace_id` in the provider block to stop earlier.
+- An editable skill has the name: planning warns with `Bonez skill already exists`. The warning names the workspace. The create stays planned. Apply then fails with HTTP 412 and changes nothing, unless the old skill is deleted earlier in the same run, as with a tainted skill. `-replace` shows no warning, because Terraform Core drops warnings from the replacement plan call. To adopt the existing skill, verify it and check that nothing else manages it, then import it by name.
+- The lookup fails for any other reason: planning warns with `Bonez skill name not checked`, and the create stays planned. The conditional create still fails with HTTP 412 if the name is taken. This is a warning because the same lookup runs again during apply, where an error could stop a replacement halfway.
+
+Limits:
+
+- An editable skill that appears after planning fails the apply with HTTP 412. A repository-managed one fails with the planning error.
+- `terraform destroy` plans first. While state holds any object, a new block whose name is repository-managed also blocks destroy. Remove the block, or run `terraform destroy -refresh=false`, which uses saved ETags. An editable name or a failed lookup only warns, so destroy goes ahead.
+- A name that is unknown at plan time is checked only during apply, after other resources may have changed.
+- Two blocks with one name: the plan may warn, and the second create fails with HTTP 412. If another block already manages the name, remove the new block. Do not remove the block in state, because that plans a delete of the skill.
+- Do not use `create_before_destroy` to replace a skill. The new create fails with HTTP 412 while the old skill exists, and the old object stays in state. If the skill also becomes repository-managed between plan and apply, the lookup error leaves the old object in state as a deposed object. While the skill stays repository-managed, every new plan fails with `Read-only Bonez skill` and `Bonez skill is managed in a repository`. If the skill becomes editable again, the next plan proposes a new create and a delete of the existing skill. Do not apply that plan.
+
+Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a name now points to a different ID, note the old ID, verify the workspace and replacement, then use `terraform state rm bonez_skill.review` and import by name. Check that the imported ID is the one you verified, and review the plan before applying. Repository-owned skills must be edited in Git.
 
 ## Manage and import a rig
 
@@ -216,7 +231,7 @@ For an existing resource, `name` (skill) or `rig_id` (rig) must be known and unc
 2. Verify the new object and switch its consumers. Check references outside Terraform too. For rigs, confirm model readiness.
 3. Only then remove the old block and run a **fresh** plan and apply to retire it. Rig creation changes the settings ETag, so the delete needs a new plan.
 
-The guard compares keys at the same resource address. Removing the old block and adding another in one apply, changing a `for_each` key, or explicitly forcing replacement can still schedule destruction. To rename only a Terraform address, keep the remote key and use a `moved` block.
+The guard compares keys at the same resource address. Removing the old block and adding another in one apply, changing a `for_each` key, or explicitly forcing replacement can still schedule destruction. For a skill, an address change without a `moved` block can fail during apply after the old skill was deleted. Always use a `moved` block to rename only a Terraform address, and keep the remote key unchanged.
 
 ## Extend the alpha
 
