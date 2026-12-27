@@ -446,7 +446,7 @@ def check_migration(app, tf, module, mirror, kind):
         winner['spec']['name'] = 'Written outside Terraform'
         app.rigs.config_version += 1
     rows['available'] = deepcopy(winner)
-    tf('apply', 'stage.tfplan', code=1, error='HTTP 412' if kind == 'skill' else 'HTTP 409')
+    tf('apply', 'stage.tfplan', code=1, error='HTTP 412')
     assert rows == {**before, 'available': winner}
     assert address in tf('state', 'list').splitlines()
 
@@ -867,7 +867,7 @@ def check_rig(app, module, tf):
     plan()
     rigs.config_version += 1  # unrelated Settings edit expires the planned ETag
     puts = rigs.requests.count('PUT')
-    tf('apply', 'rig.tfplan', code=1, error='HTTP 409')
+    tf('apply', 'rig.tfplan', code=1, error='HTTP 412')
     assert rigs.requests.count('PUT') == puts + 1 and state() == first
     assert rigs.rows[key]['spec']['main']['model'] == 'fixture/primary'
     tf('apply', '-auto-approve')
@@ -877,7 +877,7 @@ def check_rig(app, module, tf):
 
     tf('state', 'rm', address)
     tf('import', address, 'default', code=1, error='Read-only Bonez rig')
-    tf('apply', '-auto-approve', code=1, error='HTTP 409')
+    tf('apply', '-auto-approve', code=1, error='HTTP 412')
     tf('import', address, key)
     assert state()['etag'] == updated['etag'] and state()['organization_id'] == 'ws-123'
     tf('plan', '-detailed-exitcode')  # import includes expanded defaults and different JSON ordering
@@ -896,7 +896,7 @@ def check_rig(app, module, tf):
     assert state() == prior
     plan('-destroy')
     rigs.config_version += 1
-    tf('apply', 'rig.tfplan', code=1, error='HTTP 409')
+    tf('apply', 'rig.tfplan', code=1, error='HTTP 412')
     assert state() == prior and rigs.requests.count('DELETE') == 1
     rigs.referenced.add(key)
     tf('destroy', '-auto-approve', code=1, error='existing references')
