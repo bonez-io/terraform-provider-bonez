@@ -184,7 +184,7 @@ Each lookup requires one case-sensitive match. Agents and loops follow every `ne
 
 ## Manage and import a skill
 
-[examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, external edits, name checks, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
+[examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, create and update with a read-only token, external edits, name checks, `removed` blocks, skills that turn editable again, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
 
 The resource requires an immutable `name` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `description` (1–1,000 characters) and `body` (1–50,000). Trim both text fields; the example uses `trimspace(file(...))`. The data source takes only `name` and can read repository-managed skills such as `from-repo`. Both expose `organization_id`, `id`, `revision`, `etag` and `read_only`.
 
@@ -213,6 +213,22 @@ Limits:
 - Do not use `create_before_destroy` to replace a skill. The new create fails with HTTP 412 while the old skill exists, and the old object stays in state. If the skill also becomes repository-managed between plan and apply, the lookup error leaves the old object in state as a deposed object. While the skill stays repository-managed, every new plan fails with `Read-only Bonez skill` and `Bonez skill is managed in a repository`. If the skill becomes editable again, the next plan proposes a new create and a delete of the existing skill. Do not apply that plan.
 
 Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a create response is lost or unusable (for example HTTP 503), the same apply reads the skill back before it fails, and the write is never resent. While the skill is confirmed absent, it reads again for a few seconds in case the write is still in progress. Recovery does not run when the request was never sent, or when an HTTP/2 retry could not connect and hid what happened to the first attempt. The skill is saved to state with a warning only when it was absent before the write, is writable, is at revision 1 and matches the plan exactly. If the read-back fails or does not match, the apply fails: check whether the skill exists, because a slow write can still appear later, then verify it and import it by name. A name conflict also needs an import. One remaining risk: an identical skill that someone else creates between the first read and the last read-back can be adopted. If a name now points to a different ID, note the old ID, verify the organization and replacement, then use `terraform state rm bonez_skill.review` and import by name. Check that the imported ID is the one you verified, and review the plan before applying. Repository-owned skills must be edited in Git.
+
+If a skill you manage becomes repository-managed, plans for its resource fail with `Read-only Bonez skill`. To stop managing it and keep it in Bonez, replace the resource block with a `removed` block (Terraform 1.7 or later), then apply:
+
+```hcl
+removed {
+  from = bonez_skill.review
+
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+Update any references to the resource too. The data source can still read the skill by name.
+
+With `count` or `for_each`, a `removed` block drops every instance, because `from` cannot name just one. To drop one `for_each` instance, skip the `removed` block: remove its key from the configuration, then, before you plan or apply, run `terraform state rm 'bonez_skill.review["name"]'` with that key.
 
 ## Manage and import a rig
 

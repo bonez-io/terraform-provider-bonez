@@ -91,6 +91,11 @@ def check_provider(app, env):
         assert app.other_rows == other and NAME not in app.rows
         del app.other_rows[NAME]
         app.other_skill_requests = 0
+        # A read-only token can plan a create. The write is refused once, and nothing is created or saved.
+        remote, sent = deepcopy(app.rows), len(app.skill_requests)
+        tf('apply', '-auto-approve', token='fixture-reader', code=1, error='HTTP 403')
+        assert app.skill_requests[sent:].count('PUT') == 1 and app.rows == remote
+        assert not tf('state', 'list').strip()
         tf('apply', '-auto-approve')
         tf('plan', '-detailed-exitcode')
         saved = state()
@@ -117,8 +122,16 @@ def check_provider(app, env):
         tf('validate', code=1, error='Invalid skill attribute')
         main.write_text(resource_config.replace('Review an engineering proposal', ' untrimmed'))
         tf('validate', code=1, error='Invalid skill attribute')
+        # The skill has become repository-managed (read-only). A removed block stops managing it and keeps it in Bonez.
+        main.write_text(resource_config.split('resource "')[0]
+                        + f'removed {{\n  from = {ADDRESS}\n  lifecycle {{\n    destroy = false\n  }}\n}}\n')
+        app.rows[NAME]['read_only'] = True
+        remote, sent = deepcopy(app.rows), len(app.skill_requests)
+        tf('apply', '-auto-approve')
+        assert set(app.skill_requests[sent:]) <= {'GET'} and app.rows == remote and not tf('state', 'list').strip()
+        app.rows[NAME]['read_only'] = False
+        print('ok: a removed block drops a read-only skill from state, sends no write and keeps it in Bonez')
         main.write_text(resource_config)
-        (module / 'terraform.tfstate').unlink()
         tf('import', ADDRESS, 'from-repo', code=1, error='Read-only Bonez skill')
         tf('import', ADDRESS, NAME)
         assert state()[ADDRESS] == updated
@@ -127,6 +140,11 @@ def check_provider(app, env):
         tf('plan', token='invalid', code=1, error='HTTP 401')
         tf('destroy', '-auto-approve', token='fixture-reader', code=1, error='HTTP 403')
         assert state()[ADDRESS] == updated
+        body.write_text('Read-only token check.')
+        remote, sent = deepcopy(app.rows), len(app.skill_requests)
+        tf('apply', '-auto-approve', token='fixture-reader', code=1, error='HTTP 403')
+        assert app.skill_requests[sent:].count('PUT') == 1 and app.rows == remote and state()[ADDRESS] == updated
+        body.write_text(updated['body'])
         lookup = module / 'lookup.tf'
         lookup.write_text('data "bonez_skill" "repo" { name = "from-repo" }')
         tf('apply', '-auto-approve', token='fixture-reader')
@@ -171,6 +189,14 @@ def check_provider(app, env):
         row['read_only'] = False
         body.write_text(updated['body'])
         print('ok: update or delete a repository-managed skill fails when it turns read-only, and nothing changes')
+        # Once it is editable again, the same state works: no diff until the text changes, then an in-place update.
+        tf('plan', '-detailed-exitcode')
+        body.write_text('Editable again.')
+        assert plan()['actions'] == ['update']
+        tf('apply', 'change.tfplan')
+        prior = state()[ADDRESS]
+        assert prior['id'] == snapshot['id'] and prior['body'] == row['spec']['body'] == 'Editable again.'
+        print('ok: a skill that turns editable again plans without a reimport and updates in place')
         plan('-destroy')
         row['id'] = 'replacement-id'
         tf('apply', 'change.tfplan', code=1, error='HTTP 412')
