@@ -12,7 +12,7 @@ For an authorized live check, use a dedicated sandbox. Follow [Connect to your w
 
 ## Run contributor tests
 
-Use Go 1.25+, Python 3.10+ and Terraform CLI (tested with 1.13.4). From the repository root:
+Use Go 1.26+, Python 3.10+ and Terraform CLI (tested with 1.13.4). From the repository root:
 
 ```sh
 go mod download                         # once, public Go modules only
@@ -180,7 +180,7 @@ Each lookup requires one case-sensitive match. Agents and loops follow every `ne
 
 ## Manage and import a skill
 
-[examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, external edits, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
+[examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, external edits, name checks, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.
 
 The resource requires an immutable `name` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `description` (1–1,000 characters) and `body` (1–50,000). Trim both text fields; the example uses `trimspace(file(...))`. The data source takes only `name` and can read repository-managed skills such as `from-repo`. Both expose `organization_id`, `id`, `revision`, `etag` and `read_only`.
 
@@ -193,7 +193,22 @@ terraform import bonez_skill.review review-proposal
 terraform plan
 ```
 
-Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a name now points to a different ID, verify the organization and replacement before using `terraform state rm bonez_skill.review` and importing again. Repository-owned skills must be edited in Git.
+Before a plan creates a skill, the provider looks up its name. Terraform plans again during apply, so the lookup runs again then. The lookup does not reserve the name. The conditional create with `If-None-Match: *` is the guard that decides the write.
+
+- No skill has the name: the create goes ahead.
+- A repository-managed skill has the name: planning fails. Edit it in Git, or read it with the data source. The error names the organization the credentials select. The same error can appear when you apply a saved plan with another organization's credentials, because Terraform does not show the provider the saved organization at that point. Restore the original credentials, or set `organization_id` in the provider block to stop earlier.
+- An editable skill has the name: planning warns with `Bonez skill already exists`. The warning names the organization. The create stays planned. Apply then fails with HTTP 412 and changes nothing, unless the old skill is deleted earlier in the same run, as with a tainted skill. `-replace` shows no warning, because Terraform Core drops warnings from the replacement plan call. To adopt the existing skill, verify it and check that nothing else manages it, then import it by name.
+- The lookup fails for any other reason: planning warns with `Bonez skill name not checked`, and the create stays planned. The conditional create still fails with HTTP 412 if the name is taken. This is a warning because the same lookup runs again during apply, where an error could stop a replacement halfway.
+
+Limits:
+
+- An editable skill that appears after planning fails the apply with HTTP 412. A repository-managed one fails with the planning error.
+- `terraform destroy` plans first. While state holds any object, a new block whose name is repository-managed also blocks destroy. Remove the block, or run `terraform destroy -refresh=false`, which uses saved ETags. An editable name or a failed lookup only warns, so destroy goes ahead.
+- A name that is unknown at plan time is checked only during apply, after other resources may have changed.
+- Two blocks with one name: the plan may warn, and the second create fails with HTTP 412. If another block already manages the name, remove the new block. Do not remove the block in state, because that plans a delete of the skill.
+- Do not use `create_before_destroy` to replace a skill. The new create fails with HTTP 412 while the old skill exists, and the old object stays in state. If the skill also becomes repository-managed between plan and apply, the lookup error leaves the old object in state as a deposed object. While the skill stays repository-managed, every new plan fails with `Read-only Bonez skill` and `Bonez skill is managed in a repository`. If the skill becomes editable again, the next plan proposes a new create and a delete of the existing skill. Do not apply that plan.
+
+Refresh reads the server definition. An external edit shows up as drift. Only HTTP 404 with `code: skill_not_found` confirms absence during refresh or delete. A gateway 404 preserves state and fails the operation. A missing resource is planned for creation; a missing lookup is an error. If a create response is lost or unusable (for example HTTP 503), the same apply reads the skill back before it fails, and the write is never resent. While the skill is confirmed absent, it reads again for a few seconds in case the write is still in progress. Recovery does not run when the request was never sent, or when an HTTP/2 retry could not connect and hid what happened to the first attempt. The skill is saved to state with a warning only when it was absent before the write, is writable, is at revision 1 and matches the plan exactly. If the read-back fails or does not match, the apply fails: check whether the skill exists, because a slow write can still appear later, then verify it and import it by name. A name conflict also needs an import. One remaining risk: an identical skill that someone else creates between the first read and the last read-back can be adopted. If a name now points to a different ID, note the old ID, verify the organization and replacement, then use `terraform state rm bonez_skill.review` and import by name. Check that the imported ID is the one you verified, and review the plan before applying. Repository-owned skills must be edited in Git.
 
 ## Manage and import a rig
 
@@ -206,6 +221,8 @@ terraform plan
 
 The provider reads `/rigs/{rig_id}` and exposes `organization_id`, `etag`, `ready` and `blocked_models`. For proposed changes, plan submits the specification to `POST /rigs/{rig_id}/validate` when inputs are known. This checks routes without writing or calling a model. JSON formatting, key order and omitted slot defaults do not cause drift. Array order matters.
 
+If a create response is lost or unusable (for example HTTP 503), the same apply reads the rig back before it fails, and the write is never resent. While the rig is confirmed absent, it reads again for a few seconds in case the write is still in progress. Recovery does not run when the request was never sent, or when an HTTP/2 retry could not connect and hid what happened to the first attempt. The rig is saved to state with a warning only when it was absent before the write, is neither built-in nor read-only, and its specification matches the plan exactly. If the read-back fails or does not match, the apply fails: check whether the rig exists, because a slow write can still appear later, then verify it and import it by ID. A rig ID conflict also needs an import. One remaining risk: an identical rig that someone else creates between the first read and the last read-back can be adopted.
+
 **Any organization settings write can expire the ETag**, including a change to another rig. An update or delete conflict requires a fresh plan, even when multiple rigs changed in one apply. Remove references before destroying a rig. Terraform never retries a failed write with a new tag. The public schema does not enumerate error codes: the [fixture](testkit/rigs.py) uses `404 rig_not_found` for confirmed absence; other 404s fail closed. Verify that code and model routing against a disposable hosted workspace before release.
 
 ## Change a skill name or rig ID safely
@@ -216,7 +233,7 @@ For an existing resource, `name` (skill) or `rig_id` (rig) must be known and unc
 2. Verify the new object and switch its consumers. Check references outside Terraform too. For rigs, confirm model readiness.
 3. Only then remove the old block and run a **fresh** plan and apply to retire it. Rig creation changes the settings ETag, so the delete needs a new plan.
 
-The guard compares keys at the same resource address. Removing the old block and adding another in one apply, changing a `for_each` key, or explicitly forcing replacement can still schedule destruction. To rename only a Terraform address, keep the remote key and use a `moved` block.
+The guard compares keys at the same resource address. Removing the old block and adding another in one apply, changing a `for_each` key, or explicitly forcing replacement can still schedule destruction. For a skill, an address change without a `moved` block can fail during apply after the old skill was deleted. Always use a `moved` block to rename only a Terraform address, and keep the remote key unchanged.
 
 ## Upgrade from 0.0.2
 
@@ -251,7 +268,7 @@ Version 0.0.2 called the organization ID `workspace_id`. This release removes th
 
 - Start with [the API contract](openapi.json) (`0.1.0-alpha.6`) and [the fixture](testkit/server.py). `fixture-admin` can write; `fixture-reader` can only read. `fixture-other` selects a second synthetic workspace to test credential changes. The fixture does not model production authentication or payload limits.
 - Keep Terraform schema, state and diagnostics in [internal/provider](internal/provider). Pass request contexts through to [internal/client](internal/client). Replace that temporary client with a **pinned public release** of the independent Go SDK when available.
-- Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying.
+- Preserve conditional writes: create with `If-None-Match: *`; update and delete with `If-Match` using the exact quoted ETag from planned state. A 412 requires a fresh plan. Never fetch a new tag to replay an old write. Refresh and reconcile uncertain outcomes before retrying. Skill and rig create is the one built-in reconciliation: after a lost response it reads the object back, but it never resends the write.
 - Add offline CLI coverage for new behavior. Keep live credentials and publishing out of contributor jobs. Hosted workspace verification and registry release are separate follow-ups.
 
 ## License

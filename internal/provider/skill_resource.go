@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -16,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 var _ resource.ResourceWithConfigure = &skillResource{}
@@ -63,6 +65,31 @@ func skillSchemaV0() *schema.Schema {
 	}}
 }
 
+func (r *skillResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	skills := r.planOrganization(ctx, req, resp)
+	if skills == nil || resp.Diagnostics.HasError() || !req.State.Raw.IsNull() {
+		return
+	}
+	var name types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("name"), &name)...)
+	if resp.Diagnostics.HasError() || name.IsUnknown() {
+		return
+	}
+	skill, err := skills.Get(ctx, name.ValueString())
+	switch {
+	case skillNotFound(err):
+	case err != nil:
+		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill name not checked", nameNotChecked(err))
+	case *skill.ReadOnly:
+		// Terraform sends identical requests at plan and apply, so a saved plan's organization cannot be compared here.
+		detail := fmt.Sprintf("A repository-managed skill has this name in organization %s, which the credentials select. If you are applying a saved plan that was made for another organization, restore the original credentials. Otherwise edit the skill in Git, or read it with the bonez_skill data source.", skills.OrganizationID)
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Bonez skill is managed in a repository", detail)
+	default:
+		detail := fmt.Sprintf("An editable skill with this name exists in organization %s, so the apply fails with HTTP 412 unless this run deletes that skill first. To adopt it, verify the skill and who manages it, then import it by name. If another block already manages it, remove the new block. If the skill is tainted and being replaced, this warning is expected. If only the address changed, stop and add a moved block: without one, the old skill can be deleted and not recreated. If that is the wrong organization, stop and check the credentials.", skills.OrganizationID)
+		resp.Diagnostics.AddAttributeWarning(path.Root("name"), "Bonez skill already exists", detail)
+	}
+}
+
 func (r *skillResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if !nameRule.valid(req.ID) {
 		resp.Diagnostics.AddError("Import by skill name", nameRule.description)
@@ -77,11 +104,16 @@ func saveManaged(ctx context.Context, state *tfsdk.State, diags *diag.Diagnostic
 		diags.AddError("Bonez skill was replaced", "The same name now has a different ID. Verify the organization and replacement before removing the old state binding and reimporting by name.")
 		return
 	}
-	if skill.ReadOnly {
+	if *skill.ReadOnly {
 		diags.AddError("Read-only Bonez skill", "Use the bonez_skill data source for a repository-managed skill and edit it in Git.")
 		return
 	}
 	diags.Append(state.Set(ctx, skillState(organizationID, skill))...)
+}
+
+// skillMatchesPlan reports whether a skill read back after an uncertain create can be saved as that create.
+func skillMatchesPlan(saved client.Skill, plan skillModel) bool {
+	return !*saved.ReadOnly && saved.Revision == 1 && saved.Spec == plan.spec()
 }
 
 func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -94,7 +126,16 @@ func (r *skillResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if skills == nil {
 		return
 	}
-	skill, err := skills.Create(ctx, plan.Name.ValueString(), plan.spec())
+	name := plan.Name.ValueString()
+	_, before := skills.Get(ctx, name)
+	skill, err := skills.Create(ctx, name, plan.spec())
+	if skillNotFound(before) && canRecover(err) {
+		saved, readErr := readBack(ctx, readBackWaits, skillNotFound, func() (client.Skill, error) { return skills.Get(ctx, name) })
+		if readErr == nil && skillMatchesPlan(saved, plan) {
+			skill, err = saved, nil
+			createRecovered(&resp.Diagnostics, "skill")
+		}
+	}
 	if err != nil {
 		skillError(&resp.Diagnostics, "create", err)
 		return
