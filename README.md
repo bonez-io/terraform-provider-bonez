@@ -10,6 +10,8 @@ Create a branch with `git switch -c my-provider-change`. Run the tests below, ch
 
 For an authorized live check, use a dedicated sandbox. Follow [Connect to your workspace](https://github.com/bonez-io/bonez-api#connect-to-your-workspace) from the API checkout with `issue terraform` instead of `issue read`. Confirm the ID before planning, then run `export BONEZ_ORGANIZATION_ID="${BONEZ_EXPECTED_ORG:?set the confirmed organization ID}"` (or set `organization_id` in the provider block) so the provider rejects a token for any other organization. Return here in the same shell and run `export BONEZ_BASE_URL="$BONEZ_URL"`: the API checkout uses `BONEZ_URL`, which this provider does not read. Then build the mirror using Terminal 2 below, **skipping the fixture environment export and seeded imports**. Start with a new state directory and an unused skill name. Plan, review, apply and verify an empty second plan. Destroy only the temporary resource you created. Revoke the key by ID. Never reuse local test state with a live workspace.
 
+To run the skill checks in one go, set `BONEZ_BASE_URL`, `BONEZ_ORGANIZATION_ID` and `BONEZ_TOKEN` (or the client pair), then run `python3 testkit/live_skill.py --repo-skill NAME`, where `NAME` is a repository-managed skill in the sandbox. It asks for confirmation, writes only to temporary `tf-live-check-*` skills that it creates and deletes, and prints a Markdown report. It needs Linux or macOS, Git, Go and Terraform. `check.py` also runs it, offline against the fixture only and never against a live organization.
+
 ## Run contributor tests
 
 Use Go 1.26+, Python 3.10+ and Terraform CLI (tested with 1.13.4). From the repository root:
