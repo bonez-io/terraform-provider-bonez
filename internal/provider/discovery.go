@@ -18,32 +18,39 @@ import (
 )
 
 func discoverySources() []func() datasource.DataSource {
-	text := schema.StringAttribute{Computed: true}
-	flag := schema.BoolAttribute{Computed: true}
-	number := schema.Int64Attribute{Computed: true}
+	text := func(description string) schema.StringAttribute {
+		return schema.StringAttribute{Computed: true, Description: description}
+	}
+	flag := func(description string) schema.BoolAttribute {
+		return schema.BoolAttribute{Computed: true, Description: description}
+	}
+	number := func(description string) schema.Int64Attribute {
+		return schema.Int64Attribute{Computed: true, Description: description}
+	}
 	return []func() datasource.DataSource{
 		discovery("workspace", "", map[string]schema.Attribute{
-			"id": schema.StringAttribute{Computed: true, Description: "The `id` returned by `GET /workspace`. The provider uses it as the organization ID."}, "slug": text,
+			"id":   text("The `id` returned by `GET /workspace`. The provider uses it as the organization ID."),
+			"slug": text("The `slug` returned by `GET /workspace`."),
 		}, func(c *client.Client, ctx context.Context, _ string) (client.Workspace, error) {
 			return c.Workspace(ctx)
 		}),
 		discovery("agent", "handle", map[string]schema.Attribute{
-			"display_name": text, "version": number,
+			"display_name": text("Display name of the agent."), "version": number("Version of the agent."),
 		}, (*client.Client).Agent),
 		discovery("loop", "name", map[string]schema.Attribute{
-			"state": text, "revision": schema.Int64Attribute{Computed: true, Description: "Null for unpublished loops."},
+			"state": text("State of the loop, as the API returns it."), "revision": number("Revision of the loop. Null for unpublished loops."),
 		}, (*client.Client).Loop),
 		discovery("rig", "name", map[string]schema.Attribute{
-			"id": text, "builtin": flag, "ready": flag,
+			"id": text("Rig ID."), "builtin": flag("Whether the rig is built in."), "ready": flag("Whether the API reports the rig as ready."),
 		}, (*client.Client).Rig),
 		discovery("environment", "name", map[string]schema.Attribute{
-			"state": text, "enabled": flag, "shared": flag,
+			"state": text("State of the environment, as the API returns it."), "enabled": flag("The `enabled` value the API returns."), "shared": flag("The `shared` value the API returns."),
 		}, (*client.Client).Environment),
 		discovery("runner", "name", map[string]schema.Attribute{
-			"id": text, "status": text, "tag": text,
+			"id": text("Runner ID."), "status": text("Status of the runner, as the API returns it. Removed registrations are included in lookups."), "tag": text("Tag of the runner."),
 		}, (*client.Client).Runner),
 		discovery("plugin", "name", map[string]schema.Attribute{
-			"active": flag, "version_count": number,
+			"active": flag("Whether the plugin is active."), "version_count": number("Number of retained versions."),
 		}, (*client.Client).Plugin),
 	}
 }
@@ -56,10 +63,10 @@ type discoverySource[T any] struct {
 }
 
 func discovery[T any](kind, key string, fields map[string]schema.Attribute, read func(*client.Client, context.Context, string) (T, error)) func() datasource.DataSource {
-	description := "Read the workspace selected by the provider token."
+	description := "Read the workspace selected by the provider credentials."
 	if key != "" {
 		description = fmt.Sprintf("Read one visible %s by exact, case-sensitive %s.", kind, key)
-		fields[key] = schema.StringAttribute{Required: true}
+		fields[key] = schema.StringAttribute{Required: true, Description: fmt.Sprintf("Exact, case-sensitive %s of the %s.", key, kind)}
 	}
 	return func() datasource.DataSource {
 		return &discoverySource[T]{kind: kind, key: key, read: read, schema: schema.Schema{Description: description, Attributes: fields}}

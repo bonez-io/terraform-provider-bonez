@@ -4,10 +4,14 @@ Run the offline checks before opening a pull request. They need no Bonez account
 
 ```sh
 go mod download
+go -C tools mod download
 go vet ./...
 terraform fmt -check -recursive
 GOPROXY=off python3 testkit/check.py
+GOPROXY=off python3 testkit/docs.py --check
 ```
+
+After changing a schema, template or example, run `python3 testkit/docs.py` and commit the updated `docs/`. Do not edit `docs/` by hand.
 
 ## This repository is public
 

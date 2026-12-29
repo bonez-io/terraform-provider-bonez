@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,9 +22,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
@@ -34,6 +37,51 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("BONEZ_CLIENT_ID")
 	os.Unsetenv("BONEZ_CLIENT_SECRET")
 	os.Exit(m.Run())
+}
+
+// TestSchemasAreDescribed keeps the generated registry reference complete.
+func TestSchemasAreDescribed(t *testing.T) {
+	server, err := providerserver.NewProtocol6WithError(New("test")())()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil || len(resp.Diagnostics) != 0 {
+		t.Fatalf("GetProviderSchema() = %v %v", resp.Diagnostics, err)
+	}
+	var missing []string
+	var walk func(string, []*tfprotov6.SchemaAttribute)
+	walk = func(prefix string, attributes []*tfprotov6.SchemaAttribute) {
+		for _, a := range attributes {
+			if strings.TrimSpace(a.Description) == "" {
+				missing = append(missing, prefix+"."+a.Name)
+			}
+			if a.NestedType != nil {
+				walk(prefix+"."+a.Name, a.NestedType.Attributes)
+			}
+		}
+	}
+	var block func(string, *tfprotov6.SchemaBlock)
+	block = func(prefix string, b *tfprotov6.SchemaBlock) {
+		if strings.TrimSpace(b.Description) == "" {
+			missing = append(missing, prefix)
+		}
+		walk(prefix, b.Attributes)
+		for _, nested := range b.BlockTypes {
+			block(prefix+"."+nested.TypeName, nested.Block)
+		}
+	}
+	block("provider", resp.Provider.Block)
+	for name, schema := range resp.ResourceSchemas {
+		block("resource."+name, schema.Block)
+	}
+	for name, schema := range resp.DataSourceSchemas {
+		block("data."+name, schema.Block)
+	}
+	if len(missing) != 0 {
+		slices.Sort(missing)
+		t.Fatalf("%d without a description:\n%s", len(missing), strings.Join(missing, "\n"))
+	}
 }
 
 // setEnv sets an environment variable for the duration of the test, or unsets it when unset is true.

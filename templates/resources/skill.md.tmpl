@@ -1,0 +1,75 @@
+{{/*
+Copyright (c) 2026 Bonez and contributors
+SPDX-License-Identifier: MPL-2.0
+*/ -}}
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+`description` and `body` are stored in plain text in Terraform state and saved plans. Do not put secrets in them, and restrict access to state and plans.
+
+## Example Usage
+
+The example reads the skill text from a `review.md` file in the module directory.
+
+{{ tffile "examples/skill/main.tf" }}
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Create
+
+Planning a new skill looks up its name. A repository-managed skill with that name fails the plan. An editable one gives a warning, and the apply then fails with HTTP 412 unless the same run deletes it first. The lookup does not reserve the name.
+
+## Import
+
+The import ID is the skill name:
+
+```shell
+terraform import bonez_skill.review review-proposal
+terraform plan
+```
+
+Confirm the organization and the skill before you import. Only editable skills can be managed.
+
+## Delete and stop managing
+
+`terraform destroy`, or removing the block and applying, deletes the skill in Bonez. The delete fails if the skill changed since Terraform last read it.
+
+To keep the skill and stop managing it, replace the resource block with a `removed` block (Terraform 1.7 or later), then apply. Update any references too.
+
+```terraform
+removed {
+  from = bonez_skill.review
+
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+With `count` or `for_each`, see [the README](https://github.com/bonez-io/terraform-provider-bonez/blob/main/README.md#manage-and-import-a-skill) first, because a `removed` block drops every instance.
+
+## Errors
+
+| Diagnostic | What to do |
+| --- | --- |
+| `Bonez skill already exists` (warning) | Verify the skill and who manages it, then import it by name. See the warning text before you apply. |
+| `Bonez skill name not checked` (warning) | The name lookup failed, so a taken name would not show. The create still fails, without changing the existing skill, if the name is taken. |
+| `Invalid skill attribute` | Follow the limits of `name`, `description` and `body` in the schema above. |
+| `Import by skill name` | The import ID must be the skill name, in the pattern shown for `name`. |
+| `Bonez skill is managed in a repository` | Edit the skill in Git, or read it with the `bonez_skill` data source. If you are applying a saved plan, check the credentials. |
+| `Cannot read Bonez skill` | Refreshing the skill failed. The detail has the HTTP status when the API answered. Reading needs the `workspace.read` or `workspace.terraform` grant, so check it on HTTP 403. |
+| `Read-only Bonez skill` | The skill is repository-managed. To keep it, use the `removed` block above. |
+| `Cannot create Bonez skill`, `Cannot update Bonez skill`, `Cannot delete Bonez skill` with HTTP 412 | The skill already exists or changed since planning. Make a fresh plan. Import an existing skill only after verifying its identity. |
+| The same titles with HTTP 409 | Check whether the skill is managed in a repository. |
+| The same titles with HTTP 403 | Writes need a terraform key or a service account with the `workspace.terraform` grant. |
+| `Bonez skill was replaced` | The same name now has another ID. Verify the replacement, then remove the old state entry and import by name. |
+
+If a create gets no usable response, the provider reads the skill back and never resends the write. See [the README](https://github.com/bonez-io/terraform-provider-bonez/blob/main/README.md#manage-and-import-a-skill).
