@@ -71,6 +71,9 @@ def check_provider(app, env):
         discovery = copy_example('discovery', work / 'discovery')
         check_discovery(app, discovery, partial(tf, cwd=discovery, token='fixture-reader'))
 
+        inventory = copy_example('inventory', work / 'inventory')
+        check_inventory(app, inventory, partial(tf, cwd=inventory, token='fixture-reader'))
+
         check_provider_workspace(app, work, tf)
         check_client_credentials(app, work, tf)
 
@@ -968,3 +971,81 @@ def check_discovery(app, module, tf):
     tf('plan', code=1, error='repeated cursor')
     last['next_cursor'] = None
     print('ok: unpublished revision, denied reads, exact matching, cross-page ambiguity and cursor loop')
+
+
+def check_inventory(app, module, tf):
+    main = module / 'main.tf'
+    example = main.read_text()
+    # The example outputs maps, which hide order. Output the lists too, so that order and emptiness show.
+    (module / 'lists.tf').write_text('output "lists" {\n  value = {\n    agents = data.bonez_agents.all.agents\n'
+                                     '    loops  = data.bonez_loops.all.loops\n  }\n}\n')
+    agents = [dict(handle='assistant', display_name='reviewer', version=1),
+              dict(handle='reviewer', display_name='Reviewer', version=3)]
+    loops = [dict(name='demo-draft', state='draft', revision=None),
+             dict(name='demo-review', state='active', revision=4)]
+    pages = deepcopy(app.pages)
+    cursors = {kind: app.pages[kind, None]['next_cursor'] for kind in ('agents', 'loops')}
+
+    def planned(*options, **kwargs):
+        tf('plan', '-out=inventory.tfplan', *options, **kwargs)
+        plan = json.loads(tf('show', '-json', 'inventory.tfplan'))
+        assert not plan.get('resource_changes')
+        return {name: output['value'] for name, output in plan['planned_values']['outputs'].items()}
+
+    def expected(organization, agents, loops):
+        return dict(inventory=dict(organization_id=organization, agents={a['handle']: a for a in agents},
+                                   loops={l['name']: l for l in loops}),
+                    lists=dict(agents=agents, loops=loops))
+
+    tf('init')
+    tf('validate')
+    sent = len(app.page_requests)
+    assert planned() == expected('ws-123', agents, loops)
+    for kind, cursor in cursors.items():
+        assert {('ws-123', kind, None), ('ws-123', kind, cursor)} <= set(app.page_requests[sent:])
+    tf('apply', 'inventory.tfplan')
+    tf('plan', '-detailed-exitcode')
+    for kind, cursor in cursors.items():
+        first, last = app.pages[kind, None], app.pages[kind, cursor]
+        first['items'], last['items'] = last['items'], first['items']
+    tf('plan', '-detailed-exitcode')
+    app.pages.update(deepcopy(pages))
+    print('ok: agent and loop inventory follows pages, sorts and plans no changes when pages are reordered')
+
+    for kind in cursors:
+        app.pages[kind, None] = dict(items=[], next_cursor=None)
+    assert planned() == expected('ws-123', [], [])
+    app.pages.update(deepcopy(pages))
+
+    assert planned(token='fixture-other') == expected(
+        'ws-456', app.other_pages['agents', None]['items'], app.other_pages['loops', None]['items'])
+    print('ok: empty inventory is an empty list, and another organization lists only its own objects')
+
+    for kind, cursor in cursors.items():
+        # One source per module, so that one error cannot hide the other.
+        single = module.parent / f'inventory-{kind}'
+        single.mkdir()
+        config = example.split('data "bonez_agents"')[0] + f'data "bonez_{kind}" "all" {{}}\n'
+        (single / 'main.tf').write_text(config)
+        run = partial(tf, cwd=single)
+        failed = f'Cannot read Bonez {kind}'
+        run('init')
+        run('plan')
+        run('plan', token='invalid', code=1, error='HTTP 401')
+        for fault, status in (((kind, None), 403), ((kind, cursor), 403), ((kind, None), 404)):
+            app.page_faults = {fault: (status, 'denied')}
+            output = run('plan', code=1, error=failed)
+            assert f'HTTP {status}' in output, output
+        app.page_faults = {}
+        app.pages[kind, cursor]['next_cursor'] = cursor
+        output = run('plan', code=1, error=failed)
+        assert 'repeated cursor' in output, output
+        app.pages.update(deepcopy(pages))
+        assert 'provider "bonez" {}' in config
+        (single / 'main.tf').write_text(
+            config.replace('provider "bonez" {}', 'provider "bonez" {\n  organization_id = "ws-123"\n}'))
+        run('plan')
+        sent = len(app.page_requests)
+        run('plan', token='fixture-other', code=1, error='Bonez organization mismatch')
+        assert len(app.page_requests) == sent
+    print('ok: denied reads, a repeated cursor and another organization fail the inventory instead of emptying it')

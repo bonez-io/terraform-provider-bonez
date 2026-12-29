@@ -203,6 +203,27 @@ Rotate in this order, and never skip a step:
 
 Each lookup requires one case-sensitive match. Agents and loops follow every `next_cursor` to check uniqueness; the other collections return a single list. No match, ambiguous names, repeated cursors and failed API requests produce plan errors. The [CLI checks](testkit/terraform.py) use `fixture-reader` to verify every output, including matches on later pages, then apply the output and require an empty second plan.
 
+### List agents and loops
+
+`bonez_agents` and `bonez_loops` list every agent and loop visible to the credentials, without selectors. [examples/inventory/main.tf](examples/inventory/main.tf) reads both into one `inventory` output:
+
+```terraform
+data "bonez_agents" "all" {}
+
+data "bonez_loops" "all" {}
+```
+
+| Data source | List attribute | Fields of each item | Sorted by |
+| --- | --- | --- | --- |
+| `bonez_agents` | `agents` | `handle`, `display_name`, `version` | `handle` |
+| `bonez_loops` | `loops` | `name`, `state`, `revision` (`null` when unpublished) | `name` |
+
+Both also expose `organization_id`, the organization the credentials select. Set the provider `organization_id` to fail the plan if they select another one.
+
+The sort is case-sensitive, so the order in which the API returns objects does not change the plan. An empty list means that there is no visible object. A denied or failed read, an invalid or duplicate item, a repeated cursor and more than 1,000 pages are errors, never an empty or partial list. The page limit also applies to the `bonez_agent` and `bonez_loop` lookups.
+
+The provider has no managed resource for agents or loops, so they cannot be imported. Skill listing waits for [bonez-io/bonez-api#8](https://github.com/bonez-io/bonez-api/issues/8).
+
 ## Manage and import a skill
 
 [examples/skill/main.tf](examples/skill/main.tf) pairs the managed skill with its data source. The offline checks cover create → empty second plan → in-place update → clean import → empty plan, permissions, create and update with a read-only token, external edits, name checks, `removed` blocks, skills that turn editable again, stale saved updates and deletes, same-name replacement, recreation, staged migration and destroy.

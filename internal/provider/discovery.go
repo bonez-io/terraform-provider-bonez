@@ -13,6 +13,7 @@ import (
 	"github.com/bonez-io/terraform-provider-bonez/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -108,26 +109,31 @@ func (d *discoverySource[T]) Read(ctx context.Context, req datasource.ReadReques
 	}
 	result, err := d.read(d.client, ctx, selector.ValueString())
 	if err != nil {
-		if authError(&resp.Diagnostics, err) {
-			return
-		}
-		var problem *client.APIError
-		detail := "The workspace API did not return a valid response."
-		switch {
-		case errors.Is(err, client.ErrNoMatch):
-			detail = "No visible match. Check the organization, permissions and exact " + d.key + "."
-		case errors.Is(err, client.ErrAmbiguous):
-			detail = "Multiple visible matches. The " + d.key + " must be unique."
-		case errors.Is(err, client.ErrInvalidPage):
-			detail = "Invalid discovery page or repeated cursor."
-		case errors.As(err, &problem):
-			detail = fmt.Sprintf("Workspace API: HTTP %d. Check the organization and token permissions.", problem.Status)
-			if problem.Status == http.StatusForbidden {
-				detail += " Service accounts need the workspace.read or workspace.terraform grant."
-			}
-		}
-		resp.Diagnostics.AddError("Cannot read Bonez "+d.kind, detail)
+		discoveryError(&resp.Diagnostics, d.kind, d.key, err)
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, result)...)
+}
+
+// discoveryError reports a failed data source read. key is empty for a source without a lookup argument.
+func discoveryError(diags *diag.Diagnostics, kind, key string, err error) {
+	if authError(diags, err) {
+		return
+	}
+	var problem *client.APIError
+	detail := "The workspace API did not return a valid response."
+	switch {
+	case errors.Is(err, client.ErrNoMatch):
+		detail = "No visible match. Check the organization, permissions and exact " + key + "."
+	case errors.Is(err, client.ErrAmbiguous):
+		detail = "Multiple visible matches. The " + key + " must be unique."
+	case errors.Is(err, client.ErrInvalidPage):
+		detail = "Invalid discovery page or repeated cursor."
+	case errors.As(err, &problem):
+		detail = fmt.Sprintf("Workspace API: HTTP %d. Check the organization and token permissions.", problem.Status)
+		if problem.Status == http.StatusForbidden {
+			detail += " Service accounts need the workspace.read or workspace.terraform grant."
+		}
+	}
+	diags.AddError("Cannot read Bonez "+kind, detail)
 }
