@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -222,8 +223,36 @@ func TestList(t *testing.T) {
 					return page(fmt.Sprintf(`"cursor-%d"`, served))
 				})
 				keys, err := kind.keys(ctx, bind(t, c))
-				if !errors.Is(err, ErrInvalidPage) || keys != nil || len(*requests) != maxPages {
-					t.Fatalf("list = %#v, %v after %d requests, want ErrInvalidPage after %d", keys, err, len(*requests), maxPages)
+				if !errors.Is(err, ErrPageLimit) || keys != nil || len(*requests) != maxPages {
+					t.Fatalf("list = %#v, %v after %d requests, want ErrPageLimit after %d", keys, err, len(*requests), maxPages)
+				}
+			})
+			t.Run("endless cursors stop a lookup at the page limit", func(t *testing.T) {
+				served := 0
+				c, requests := listClient(t, kind.resource, "", func(string) reply {
+					served++
+					return page(fmt.Sprintf(`"cursor-%d"`, served))
+				})
+				if _, err := kind.find(ctx, c, "a"); !errors.Is(err, ErrPageLimit) || len(*requests) != maxPages {
+					t.Fatalf("lookup error = %v after %d requests, want ErrPageLimit after %d", err, len(*requests), maxPages)
+				}
+			})
+			t.Run("the last page may be the page limit", func(t *testing.T) {
+				served := 0
+				c, requests := listClient(t, kind.resource, "", func(string) reply {
+					served++
+					if served == maxPages {
+						return page("null", kind.item("a"))
+					}
+					return page(fmt.Sprintf(`"cursor-%d"`, served))
+				})
+				keys, err := kind.keys(ctx, bind(t, c))
+				if err != nil || !slices.Equal(keys, []string{"a"}) || len(*requests) != maxPages {
+					t.Fatalf("list = %v, %v after %d requests, want [a] after %d", keys, err, len(*requests), maxPages)
+				}
+				served, *requests = 0, nil
+				if key, err := kind.find(ctx, c, "a"); err != nil || key != "a" || len(*requests) != maxPages {
+					t.Fatalf("lookup = %q, %v after %d requests, want a after %d", key, err, len(*requests), maxPages)
 				}
 			})
 			t.Run("wrong organization cannot bind, so cannot list", func(t *testing.T) {
@@ -258,6 +287,55 @@ func TestList(t *testing.T) {
 					t.Fatalf("lookup error = %v, want HTTP 403", err)
 				}
 			})
+		})
+	}
+}
+
+func TestLoopRevision(t *testing.T) {
+	ctx := context.Background()
+	const (
+		missing = `{"name":"b","state":"draft"}`
+		null    = `{"name":"b","state":"draft","revision":null}`
+		four    = `{"name":"b","state":"active","revision":4}`
+	)
+	revision := int64(4)
+	// The loop under test is on page two, after a valid loop "a".
+	client := func(t *testing.T, item string) *Client {
+		c, _ := listClient(t, "loops", "", fixed(map[string]reply{
+			"":     page(`"`+cursor+`"`, `{"name":"a","state":"draft","revision":null}`),
+			cursor: page("null", item),
+		}))
+		return c
+	}
+	t.Run("missing on a later page fails the list", func(t *testing.T) {
+		loops, err := bind(t, client(t, missing)).Loops(ctx)
+		if !errors.Is(err, ErrNoRevision) || loops != nil {
+			t.Fatalf("Loops() = %#v, %v, want nil and ErrNoRevision", loops, err)
+		}
+	})
+	t.Run("missing on the requested loop fails the lookup", func(t *testing.T) {
+		if _, err := client(t, missing).Loop(ctx, "b"); !errors.Is(err, ErrNoRevision) {
+			t.Fatalf("Loop() error = %v, want ErrNoRevision", err)
+		}
+	})
+	t.Run("missing on another loop does not fail the lookup", func(t *testing.T) {
+		if l, err := client(t, missing).Loop(ctx, "a"); err != nil || l.Name != "a" {
+			t.Fatalf("Loop() = %#v, %v", l, err)
+		}
+	})
+	for _, known := range []struct {
+		name, item string
+		want       *int64
+	}{{"null", null, nil}, {"number", four, &revision}} {
+		t.Run(known.name, func(t *testing.T) {
+			c := client(t, known.item)
+			loops, err := bind(t, c).Loops(ctx)
+			if err != nil || len(loops) != 2 || !reflect.DeepEqual(loops[1].Revision, known.want) {
+				t.Fatalf("Loops() = %#v, %v", loops, err)
+			}
+			if l, err := c.Loop(ctx, "b"); err != nil || !reflect.DeepEqual(l.Revision, known.want) {
+				t.Fatalf("Loop() = %#v, %v", l, err)
+			}
 		})
 	}
 }

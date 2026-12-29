@@ -17,6 +17,8 @@ var (
 	ErrNoMatch     = errors.New("no visible match")
 	ErrAmbiguous   = errors.New("multiple visible matches")
 	ErrInvalidPage = errors.New("invalid discovery page or repeated cursor")
+	ErrPageLimit   = errors.New("discovery page limit reached")
+	ErrNoRevision  = errors.New("loop without a revision field")
 	// ErrOrganizationMismatch means the token selects an organization other than the one expected.
 	ErrOrganizationMismatch = errors.New("token selects a different organization")
 )
@@ -36,6 +38,21 @@ type Loop struct {
 	Name     string `json:"name" tfsdk:"name"`
 	Revision *int64 `json:"revision" tfsdk:"revision"`
 	State    string `json:"state" tfsdk:"state"`
+	// noRevision means that the response omitted revision, which is not the same as null.
+	noRevision bool
+}
+
+func (l *Loop) UnmarshalJSON(data []byte) error {
+	type plain Loop
+	if err := json.Unmarshal(data, (*plain)(l)); err != nil {
+		return err
+	}
+	var raw struct{ Revision json.RawMessage }
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	l.noRevision = raw.Revision == nil
+	return nil
 }
 
 type Rig struct {
@@ -92,6 +109,7 @@ func (c *Client) Workspace(ctx context.Context) (Workspace, error) {
 }
 
 // maxPages stops an endpoint that keeps returning new cursors.
+// The provider message and docs name this number.
 const maxPages = 1000
 
 // pages reads an endpoint and calls visit with the items of each page.
@@ -120,7 +138,7 @@ func pages[T any](ctx context.Context, c *Client, endpoint string, visit func([]
 		}
 		seen[cursor] = true
 	}
-	return ErrInvalidPage
+	return ErrPageLimit
 }
 
 // Scan even after the first match: a later page may make the result ambiguous.
@@ -180,9 +198,16 @@ func (c *BoundClient) Agents(ctx context.Context) ([]Agent, error) {
 
 // Loops lists every loop visible in the bound organization.
 func (c *BoundClient) Loops(ctx context.Context) ([]Loop, error) {
-	return list(ctx, c.client, "loops", func(l Loop) (string, bool) {
+	loops, err := list(ctx, c.client, "loops", func(l Loop) (string, bool) {
 		return l.Name, l.Name != "" && l.State != ""
 	})
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(loops, func(l Loop) bool { return l.noRevision }) {
+		return nil, ErrNoRevision
+	}
+	return loops, nil
 }
 
 func (c *Client) Agent(ctx context.Context, handle string) (Agent, error) {
@@ -190,7 +215,12 @@ func (c *Client) Agent(ctx context.Context, handle string) (Agent, error) {
 }
 
 func (c *Client) Loop(ctx context.Context, name string) (Loop, error) {
-	return lookup(ctx, c, "loops", func(l Loop) bool { return l.Name == name })
+	loop, err := lookup(ctx, c, "loops", func(l Loop) bool { return l.Name == name })
+	// Other loops are not checked because they cannot change the result.
+	if err == nil && loop.noRevision {
+		return Loop{}, ErrNoRevision
+	}
+	return loop, err
 }
 
 func (c *Client) Rig(ctx context.Context, name string) (Rig, error) {

@@ -129,6 +129,10 @@ func discoveryError(diags *diag.Diagnostics, kind, key string, err error) {
 		detail = "Multiple visible matches. The " + key + " must be unique."
 	case errors.Is(err, client.ErrInvalidPage):
 		detail = "Invalid discovery page or repeated cursor."
+	case errors.Is(err, client.ErrPageLimit):
+		detail = "Stopped at the limit of 1,000 pages without reaching the last page."
+	case errors.Is(err, client.ErrNoRevision):
+		detail = "The API returned a loop without the required `revision` field."
 	case errors.As(err, &problem):
 		detail = fmt.Sprintf("Workspace API: HTTP %d. Check the organization and token permissions.", problem.Status)
 		if problem.Status == http.StatusForbidden {

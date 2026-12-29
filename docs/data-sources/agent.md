@@ -86,5 +86,6 @@ The lookup fails if no visible object matches, or if more than one does.
 | `Cannot read Bonez agent` with `No visible match` | Check the organization, the permissions and the exact `handle`. |
 | `Cannot read Bonez agent` with `Multiple visible matches` | The `handle` must be unique. |
 | `Cannot read Bonez agent` with an HTTP status | Check the organization and the token permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
-| `Cannot read Bonez agent` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. A lookup also fails after 1,000 pages. |
+| `Cannot read Bonez agent` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. |
+| `Cannot read Bonez agent` with `Stopped at the limit of 1,000 pages without reaching the last page.` | The provider reads at most 1,000 pages. Retry, and report it to Bonez if it continues. |
 | `Invalid lookup` | Supply a nonblank `handle`. |
