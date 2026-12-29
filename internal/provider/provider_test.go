@@ -71,11 +71,19 @@ func TestResolveBaseURL(t *testing.T) {
 	}
 }
 
+func TestMetadataReportsVersion(t *testing.T) {
+	var resp provider.MetadataResponse
+	New("1.2.3")().Metadata(context.Background(), provider.MetadataRequest{}, &resp)
+	if resp.TypeName != "bonez" || resp.Version != "1.2.3" {
+		t.Fatalf("Metadata() = %q %q, want bonez 1.2.3", resp.TypeName, resp.Version)
+	}
+}
+
 // configureProviderWith runs the provider's Configure with the given attribute values; missing attributes are null.
 func configureProviderWith(t *testing.T, values map[string]tftypes.Value) provider.ConfigureResponse {
 	t.Helper()
 	ctx := context.Background()
-	p := New()
+	p := New("test")()
 	var schemaResp provider.SchemaResponse
 	p.Schema(ctx, provider.SchemaRequest{}, &schemaResp)
 

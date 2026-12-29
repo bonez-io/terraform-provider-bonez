@@ -6,3 +6,4 @@
 terraform-provider-bonez
 .env*
 __pycache__/
+dist/
