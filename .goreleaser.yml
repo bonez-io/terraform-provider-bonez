@@ -1,9 +1,8 @@
 # Copyright (c) 2026 Bonez and contributors
 # SPDX-License-Identifier: MPL-2.0
 
-# Builds release candidates only; testkit/package.py drives it. Maintainers replace
-# `release: {disable: true}` with their `release` block, including release.extra_files
-# for the registry manifest, and add a `signs` block.
+# GoReleaser builds the packages and testkit/package.py drives it. .github/workflows/release.yml
+# signs and publishes the checked files, so GoReleaser does neither.
 version: 2
 project_name: terraform-provider-bonez
 builds:
