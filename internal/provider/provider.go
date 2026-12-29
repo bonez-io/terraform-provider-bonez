@@ -120,7 +120,7 @@ func (p *bonezProvider) Metadata(_ context.Context, _ provider.MetadataRequest, 
 }
 
 func (*bonezProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
-	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
+	resp.Schema = schema.Schema{Description: "Manage Bonez skills and model rigs, and read workspace objects.", Attributes: map[string]schema.Attribute{
 		"base_url":        schema.StringAttribute{Optional: true, Description: "The base URL for the Bonez API. Defaults to `https://gateway.bonez.io`. Can also be set with the `BONEZ_BASE_URL` environment variable."},
 		"token":           schema.StringAttribute{Optional: true, Sensitive: true, Description: "Bearer token. Can also be set with the `BONEZ_TOKEN` environment variable. Cannot be combined with client_id or client_secret."},
 		"client_id":       schema.StringAttribute{Optional: true, Description: "Service account ID (`svc_` followed by 32 lowercase hex digits) for client credentials. Can also be set with the `BONEZ_CLIENT_ID` environment variable."},

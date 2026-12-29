@@ -1,0 +1,72 @@
+{{/*
+Copyright (c) 2026 Bonez and contributors
+SPDX-License-Identifier: MPL-2.0
+*/ -}}
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+`spec_json` is stored in plain text in Terraform state and saved plans. Do not put secrets in it, and restrict access to state and plans.
+
+`spec_json` is a `RigSpec` object. See `RigSpec` in the [API contract](https://github.com/bonez-io/terraform-provider-bonez/blob/main/openapi.json) for its fields. Planning a rig create or change calls the API to validate the specification, without writing it. That call needs the same grant as applying: a terraform key or a service account with the `workspace.terraform` grant. A read-only credential fails such a plan with HTTP 403. The provider skips the call if an input is unknown or nothing changed.
+
+## Example Usage
+
+The `fixture/...` model names are synthetic. Replace them with models your organization can use.
+
+{{ tffile "examples/rig/main.tf" }}
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+The import ID is the rig ID, not the display name:
+
+```shell
+terraform import bonez_rig.review review-rig
+terraform plan
+```
+
+Confirm the organization and the rig before you import. Built-in and read-only rigs cannot be managed: read them with the `bonez_rig` data source.
+
+## Delete and stop managing
+
+`terraform destroy`, or removing the block and applying, deletes the rig in Bonez. Remove references to the rig first.
+
+To keep the rig and stop managing it, replace the resource block with a `removed` block (Terraform 1.7 or later), then apply:
+
+```terraform
+removed {
+  from = bonez_rig.review
+
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+With `count` or `for_each`, a `removed` block drops every instance. To drop only one `for_each` instance, see [the README](https://github.com/bonez-io/terraform-provider-bonez/blob/main/README.md#manage-and-import-a-skill).
+
+## Errors
+
+| Diagnostic | What to do |
+| --- | --- |
+| `Invalid rig ID`, `Invalid rig import ID` | Use 1–63 lowercase letters or digits, with single hyphens between groups. |
+| `Invalid rig JSON` | Supply a `RigSpec` object with `name` and `main.model`. |
+| `Invalid rig response` | The API returned an invalid rig specification. Refresh before retrying. |
+| `Cannot read Bonez rig` | Refreshing the rig failed. The detail has the HTTP status when the API answered. Reading needs the `workspace.read` or `workspace.terraform` grant, so check it on HTTP 403. |
+| `Read-only Bonez rig` | Use the `bonez_rig` data source for built-in or read-only rigs. |
+| `Cannot validate Bonez rig`, `Cannot create Bonez rig`, `Cannot update Bonez rig`, `Cannot delete Bonez rig` with HTTP 409 or 412 | Check rig ownership, existing references and concurrent settings changes. Make a fresh plan; do not force the write. |
+| `Cannot validate Bonez rig`, `Cannot create Bonez rig`, `Cannot update Bonez rig` with HTTP 422 | Check the rig specification and model routes. |
+| `Cannot validate Bonez rig`, `Cannot create Bonez rig`, `Cannot update Bonez rig`, `Cannot delete Bonez rig` with HTTP 403 | Writes need a terraform key or a service account with the `workspace.terraform` grant. |
+
+Any organization settings write can expire the rig's ETag, including a change to another rig. An update or delete can then fail even if this rig did not change. Make a fresh plan.
+
+If a create gets no usable response, the provider reads the rig back and never resends the write. See [the README](https://github.com/bonez-io/terraform-provider-bonez/blob/main/README.md#manage-and-import-a-rig).

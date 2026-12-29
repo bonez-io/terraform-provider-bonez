@@ -44,12 +44,12 @@ func (*rigResource) Metadata(_ context.Context, req resource.MetadataRequest, re
 
 func (*rigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{Version: 1, Description: "An organization-owned model rig, imported by rig ID.", Attributes: map[string]schema.Attribute{
-		"rig_id":          schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{immutableKey{}}},
-		"spec_json":       schema.StringAttribute{Required: true, Description: "RigSpec object encoded with jsonencode()."},
+		"rig_id":          schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{immutableKey{}}, Description: "Rig ID: 1–63 lowercase letters or digits, with single hyphens between groups. It cannot change once the rig is in state."},
+		"spec_json":       schema.StringAttribute{Required: true, Description: "RigSpec object encoded with `jsonencode()`. It needs `name` and `main.model`. JSON formatting, key order and omitted slot defaults cause no change; array order does."},
 		"organization_id": schema.StringAttribute{Computed: true, Description: "Organization ID pinned at plan or import."},
-		"etag":            schema.StringAttribute{Computed: true},
-		"ready":           schema.BoolAttribute{Computed: true},
-		"blocked_models":  schema.ListAttribute{Computed: true, ElementType: types.StringType},
+		"etag":            schema.StringAttribute{Computed: true, Description: "ETag of the rig. Updates and deletes send the saved value. Any organization settings write expires it."},
+		"ready":           schema.BoolAttribute{Computed: true, Description: "Whether the API reports the rig as ready."},
+		"blocked_models":  schema.ListAttribute{Computed: true, ElementType: types.StringType, Description: "Models that the API reports as blocked for this rig."},
 	}}
 }
 

@@ -1,0 +1,62 @@
+{{/*
+Copyright (c) 2026 Bonez and contributors
+SPDX-License-Identifier: MPL-2.0
+*/ -}}
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+{{- if eq .Name "bonez_skill" }}
+
+`body` and `description` are stored in plain text in Terraform state and saved plans. Do not put secrets in them, and restrict access to state and plans.
+{{- end }}
+
+## Example Usage
+
+{{ if eq .Name "bonez_skill" -}}
+This example creates a skill, then reads it with the data source. It reads the skill text from a `review.md` file in the module directory. To read an existing skill, set `name` to its name.
+
+{{ tffile "examples/skill/main.tf" }}
+{{- else -}}
+This example reads several data sources into one output. The names in it are fixture names: replace them with exact names visible to your credentials.
+
+{{ tffile "examples/discovery/main.tf" }}
+{{- end }}
+
+{{ .SchemaMarkdown | trimspace }}
+{{- if eq .Name "bonez_workspace" }}
+
+The credentials select the workspace, so there is no lookup argument.
+{{- else if ne .Name "bonez_skill" }}
+
+The lookup fails if no visible object matches, or if more than one does.
+{{- end }}
+
+## Errors
+
+{{ if eq .Name "bonez_skill" -}}
+| Diagnostic | What to do |
+| --- | --- |
+| `Cannot look up Bonez skill` | The detail has the HTTP status when the API answered. Check the name, the organization and the token permissions. |
+| `Invalid skill attribute` | Use a `name` that matches the pattern in the schema above. |
+{{- else -}}
+{{- $kind := slice .Name 6 -}}
+{{- $key := "name" }}{{ if eq $kind "agent" }}{{ $key = "handle" }}{{ end -}}
+| Diagnostic | What to do |
+| --- | --- |
+{{- if eq $kind "workspace" }}
+| `Cannot read Bonez workspace` | Check `base_url`, the credentials and their permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
+{{- else }}
+| `Cannot read Bonez {{ $kind }}` with `No visible match` | Check the organization, the permissions and the exact `{{ $key }}`. |
+| `Cannot read Bonez {{ $kind }}` with `Multiple visible matches` | The `{{ $key }}` must be unique. |
+| `Cannot read Bonez {{ $kind }}` with an HTTP status | Check the organization and the token permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
+| `Cannot read Bonez {{ $kind }}` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. |
+| `Invalid lookup` | Supply a nonblank `{{ $key }}`. |
+{{- end }}
+{{- end }}

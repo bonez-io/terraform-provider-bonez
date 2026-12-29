@@ -32,18 +32,19 @@ func (*skillResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 }
 
 func (*skillResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{Version: 1, Attributes: map[string]schema.Attribute{
+	resp.Schema = schema.Schema{Version: 1, Description: "An editable organization skill, imported by name. Repository-managed skills are read-only: read them with the `bonez_skill` data source.", Attributes: map[string]schema.Attribute{
 		"name": schema.StringAttribute{
 			Required: true, Validators: []validator.String{nameRule},
 			PlanModifiers: []planmodifier.String{immutableKey{}},
+			Description:   "Skill name, matching `" + skillName.String() + "`. It cannot change once the skill is in state.",
 		},
-		"description":     schema.StringAttribute{Required: true, Validators: []validator.String{textRule(1000)}},
-		"body":            schema.StringAttribute{Required: true, Validators: []validator.String{textRule(50000)}},
-		"id":              schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+		"description":     schema.StringAttribute{Required: true, Validators: []validator.String{textRule(1000)}, Description: "Skill description: 1–1,000 characters without leading or trailing whitespace."},
+		"body":            schema.StringAttribute{Required: true, Validators: []validator.String{textRule(50000)}, Description: "Skill text: 1–50,000 characters without leading or trailing whitespace. Use `trimspace()` for files."},
+		"id":              schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}, Description: "ID of the skill. If the same name gets a different ID, the provider reports that the skill was replaced."},
 		"organization_id": schema.StringAttribute{Computed: true, Description: "Organization ID pinned at plan or import."},
-		"read_only":       schema.BoolAttribute{Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}},
-		"revision":        schema.Int64Attribute{Computed: true},
-		"etag":            schema.StringAttribute{Computed: true},
+		"read_only":       schema.BoolAttribute{Computed: true, PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}, Description: "Whether the skill is repository-managed. This resource rejects such skills."},
+		"revision":        schema.Int64Attribute{Computed: true, Description: "Revision number of the skill."},
+		"etag":            schema.StringAttribute{Computed: true, Description: "ETag of the skill. Updates and deletes send the saved value, so they fail if the skill changed since."},
 	}}
 }
 

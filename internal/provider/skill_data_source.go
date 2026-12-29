@@ -21,15 +21,15 @@ func (*skillDataSource) Metadata(_ context.Context, req datasource.MetadataReque
 }
 
 func (*skillDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
-	resp.Schema = schema.Schema{Attributes: map[string]schema.Attribute{
-		"name":            schema.StringAttribute{Required: true, Validators: []validator.String{nameRule}},
-		"description":     schema.StringAttribute{Computed: true},
-		"body":            schema.StringAttribute{Computed: true},
-		"id":              schema.StringAttribute{Computed: true},
+	resp.Schema = schema.Schema{Description: "Read one organization skill by name, including repository-managed skills.", Attributes: map[string]schema.Attribute{
+		"name":            schema.StringAttribute{Required: true, Validators: []validator.String{nameRule}, Description: "Skill name, matching `" + skillName.String() + "`."},
+		"description":     schema.StringAttribute{Computed: true, Description: "Skill description."},
+		"body":            schema.StringAttribute{Computed: true, Description: "Skill text."},
+		"id":              schema.StringAttribute{Computed: true, Description: "ID of the skill."},
 		"organization_id": schema.StringAttribute{Computed: true, Description: "ID of the organization the credentials selected for this lookup."},
-		"read_only":       schema.BoolAttribute{Computed: true},
-		"revision":        schema.Int64Attribute{Computed: true},
-		"etag":            schema.StringAttribute{Computed: true},
+		"read_only":       schema.BoolAttribute{Computed: true, Description: "Whether the skill is repository-managed."},
+		"revision":        schema.Int64Attribute{Computed: true, Description: "Revision number of the skill."},
+		"etag":            schema.StringAttribute{Computed: true, Description: "ETag of the skill as read."},
 	}}
 }
 
