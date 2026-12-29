@@ -15,46 +15,38 @@ After changing a schema, template or example, run `python3 testkit/docs.py` and 
 
 ## Release
 
-For maintainers. A `v*` tag publishes a signed GitHub release through [release.yml](.github/workflows/release.yml), and the Terraform Registry reads it from there. A release needs two people: one tags and another approves.
+For maintainers. Start [release.yml](.github/workflows/release.yml) by hand to publish a signed GitHub release of `main`. The Terraform Registry reads it from there.
 
 Before the first release, in this order:
 
 1. Set up the `release` environment:
-   - at least one required reviewer who is not the person tagging, with **Prevent self-review** on;
+   - at least one maintainer as a required reviewer;
    - **Allow administrators to bypass configured protection rules** off;
-   - **Deployment branches and tags** limited to a `v*` tag rule, with no branch rule.
-2. Restrict who can create `v*` tags, with a short bypass list.
-3. Turn on **Enable release immutability** in the repository settings.
-4. Only then add the secrets to the environment, never to the repository or organization. `GPG_PRIVATE_KEY` is the output of `gpg --armor --export-secret-keys <KEY_ID>`, and `PASSPHRASE` unlocks it. Use an RSA key: the registry rejects the ECC type that GnuPG creates by default.
+   - **Deployment branches and tags** limited to the `main` branch, with no tag rule.
+2. Turn on **Enable release immutability** in the repository settings.
+3. Only then add the secrets to the environment, never to the repository or organization. `GPG_PRIVATE_KEY` is the output of `gpg --armor --export-secret-keys <KEY_ID>`, and `PASSPHRASE` unlocks it. Use an RSA key: the registry rejects the ECC type that GnuPG creates by default.
 
-The order matters. A tag push runs the workflow file from the tagged commit, so its check that the commit is on `main` stops mistakes, not a person with push access. If an early tag created the environment automatically, it has no protection: check its settings before you add the secrets.
+The branch limit protects the key. A run uses the workflow file of the branch it starts from, so only a workflow merged to `main` can reach the secrets.
 
 To release:
 
-1. Choose a commit on `main` with green CI. The first version is `v0.1.0-rc.1`.
-2. Tag it and push that single tag to the `bonez-io` repository. GitHub sends no event when more than three tags are pushed at once. No branch may have the same name as the tag. A tag cannot be moved or deleted.
+1. Check that CI is green on `main`. The first version is `v0.1.0-rc.1`.
+2. Open **Actions** > **Release** > **Run workflow**, keep the `main` branch and enter the version. Or run:
 
    ```sh
-   git tag v0.1.0-rc.1 <commit>
-   git push https://github.com/bonez-io/terraform-provider-bonez.git refs/tags/v0.1.0-rc.1
+   gh workflow run release.yml --repo bonez-io/terraform-provider-bonez --ref main -f tag=v0.1.0-rc.1
    ```
 
-3. Before approving the `publish` job, the reviewer checks in their own clone that the commit is on `main`. Green jobs do not prove it, because they run the tagged commit's own workflow. This is the deciding check; `<remote>` is the `bonez-io` repository:
-
-   ```sh
-   git fetch <remote> main tag v0.1.0-rc.1 &&
-     git merge-base --is-ancestor 'refs/tags/v0.1.0-rc.1^{commit}' refs/remotes/<remote>/main && echo 'on main'
-   ```
-
-   Approve only if it prints `on main`.
+   Do not create the tag yourself: the release creates it on the commit that was checked, and the workflow refuses a tag that exists. A tag cannot be moved or deleted.
+3. When the checks pass, a reviewer checks the version and the commit, then approves the `publish` job.
 4. Check that the release has eight files: five zips, the manifest, `SHA256SUMS` and `SHA256SUMS.sig`. Once the provider is published in the registry, check that the registry lists the version.
 
 After the first signed release, add the output of `gpg --armor --export <KEY_ID>` under **Signing Keys** in the Terraform Registry for the `bonez-io` namespace, then choose **Publish** > **Provider**.
 
 If something goes wrong:
 
-- **Failed before publishing.** For a temporary fault or a wrong secret, use "Re-run failed jobs". If the code or workflow must change, merge the fix and use a new version. Delete any leftover draft release.
-- **Failed while publishing.** Check the Releases page and the registry. Delete any leftover draft release before you re-run. If the registry already has the version, release a new one.
+- **Failed before publishing.** For a temporary fault or a wrong secret, use "Re-run failed jobs". If the code or workflow must change, merge the fix and start a new run. The version is still free, because the tag is created last.
+- **Failed while publishing.** Check the Releases page and the registry. Delete any leftover draft release before you re-run. If the tag exists or the registry already has the version, release a new one.
 - **Published but wrong.** Never edit, replace or delete it. Release a new version.
 - **Not in the registry.** Delete the `registry.terraform.io` webhook in the repository settings, then use **Resync** in the provider's settings in the registry.
 

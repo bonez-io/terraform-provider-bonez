@@ -2,8 +2,8 @@ name: Offline acceptance
 on:
   pull_request:
   push:
-    branches: ['**'] # tags run release.yml, which calls this workflow
-  # release.yml passes the pushed tag and gets back the digest of SHA256SUMS.
+    branches: ['**'] # release.yml calls this workflow before it creates a tag
+  # release.yml passes the new tag and gets back the digest of SHA256SUMS.
   workflow_call:
     inputs:
       tag: {type: string, required: true}
