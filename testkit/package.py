@@ -3,7 +3,9 @@
 
 """Build the release candidate packages into dist/ and prove a clean install against the offline fixture.
 
-Usage: python3 testkit/package.py v0.1.0
+Usage: python3 testkit/package.py v0.1.0 [--build-only | --install-only]
+--build-only builds and inspects the packages without Terraform and without running the provider.
+--install-only verifies an existing dist/ against SHA256SUMS, then runs the provider and installs it.
 Nothing is signed, published or uploaded.
 """
 
@@ -29,8 +31,8 @@ PLATFORMS = ('darwin_amd64', 'darwin_arm64', 'linux_amd64', 'linux_arm64', 'wind
 MANIFEST = {'version': 1, 'metadata': {'protocol_versions': ['6.0']}}
 NUMBER = r'(?:0|[1-9]\d*)'
 IDENTIFIER = rf'(?:{NUMBER}|\d*[A-Za-z-][0-9A-Za-z-]*)'
-# Semantic version with the v prefix of a release tag.
-TAG = rf'v{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{IDENTIFIER}(?:\.{IDENTIFIER})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
+# Semantic version with the v prefix of a release tag. No build metadata: GitHub renames assets that contain a plus.
+TAG = rf'v{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{IDENTIFIER}(?:\.{IDENTIFIER})*)?'
 
 
 def require(condition, message):
@@ -62,14 +64,13 @@ def build(source, tag, **extra):
     return sums.read_text()
 
 
-def check_packages(dist, version, sums, host, work):
+def verify_sums(dist, version, sums):
+    """Return the zips by platform once the zips and the manifest in dist/ match SHA256SUMS."""
     zips = {p: dist / f'{NAME}_{version}_{p}.zip' for p in PLATFORMS}
     found = sorted(p.name for p in dist.glob('*.zip'))
     require(found == sorted(z.name for z in zips.values()), f'expected one zip each for {PLATFORMS}, found {found}')
 
-    # Snapshot mode lists the manifest in SHA256SUMS but does not copy it to dist/.
     manifest = dist / f'{NAME}_{version}_manifest.json'
-    shutil.copy(ROOT / 'terraform-registry-manifest.json', manifest)
     files = {z.name: z for z in zips.values()}
     files[manifest.name] = manifest
     listed = dict(line.split()[::-1] for line in sums.splitlines())
@@ -77,11 +78,20 @@ def check_packages(dist, version, sums, host, work):
     for name, path in files.items():
         require(digest(path) == listed[name], f'checksum mismatch for {name}')
     require(json.loads(manifest.read_text()) == MANIFEST, f'{manifest.name} must be {json.dumps(MANIFEST)}')
+    return zips
 
-    require(host in zips, f'no package for this platform ({host})')
+
+def binary_name(version, goos):
+    return f'{NAME}_v{version}' + ('.exe' if goos == 'windows' else '')
+
+
+def check_packages(dist, version, sums, work):
+    # Snapshot mode lists the manifest in SHA256SUMS but does not copy it to dist/.
+    shutil.copy(ROOT / 'terraform-registry-manifest.json', dist / f'{NAME}_{version}_manifest.json')
+    zips = verify_sums(dist, version, sums)
     for platform, path in zips.items():
         goos, goarch = platform.split('_')
-        binary = f'{NAME}_v{version}' + ('.exe' if goos == 'windows' else '')
+        binary = binary_name(version, goos)
         with zipfile.ZipFile(path) as archive:
             names = sorted(archive.namelist())
             want = sorted(['LICENSE', 'README.md', binary])
@@ -92,12 +102,18 @@ def check_packages(dist, version, sums, host, work):
         for setting in (f'GOOS={goos}', f'GOARCH={goarch}', level, 'CGO_ENABLED=0', '-trimpath=true',
                         'vcs.modified=false'):
             require(f'\tbuild\t{setting}\n' in info, f'{binary} for {platform} was not built with {setting}\n{info}')
-        # A misspelt -X flag builds silently, so ask the binary. Only the host's can run here.
-        if platform == host:
-            extracted.chmod(0o755)
-            reported = run(extracted, '-version')
-            require(reported == f'{version}\n', f'{binary} reports version {reported.strip()!r}, want {version!r}')
     return zips
+
+
+def check_version(version, zips, host, work):
+    """A misspelt -X flag builds silently, so ask the binary. Only the host's can run here."""
+    require(host in zips, f'no package for this platform ({host})')
+    binary = binary_name(version, host.split('_')[0])
+    with zipfile.ZipFile(zips[host]) as archive:
+        extracted = Path(archive.extract(binary, work / 'host'))
+    extracted.chmod(0o755)
+    reported = run(extracted, '-version')
+    require(reported == f'{version}\n', f'{binary} reports version {reported.strip()!r}, want {version!r}')
 
 
 def check_install(app, version, zips, host, work):
@@ -153,38 +169,65 @@ def check_install(app, version, zips, host, work):
     print('ok: a tampered archive is refused')
 
 
-def main():
-    require(len(sys.argv) == 2, 'usage: python3 testkit/package.py v0.1.0')
-    tag = sys.argv[1]
-    require(re.fullmatch(TAG, tag, re.ASCII), f'{tag!r} is not a release tag such as v0.1.0 or v0.1.0-rc.1')
-    version = tag[1:]
-    for tool in ('goreleaser', 'go', 'git', 'terraform'):
-        require(shutil.which(tool), f'{tool} is not on PATH')
+def build_packages(tag, work):
     status = run('git', 'status', '--porcelain')
     require(not status, f'the working tree is not clean:\n{status}')
+    version = tag[1:]
+    sums = build(ROOT, tag)
+    clone = work / 'clone'
+    run('git', 'clone', '--quiet', ROOT, clone)
+    again = build(clone, tag, GOCACHE=str(work / 'gocache'))
+    require(sums == again, f'two builds of this commit differ:\n{sums}\n{again}')
+    print('ok: a second build from a fresh clone has identical checksums')
+
+    zips = check_packages(ROOT / 'dist', version, sums, work)
+    print(f'ok: {len(zips)} archives, checksums, contents, build settings and manifest')
+
+
+def sums_path(tag):
+    return ROOT / 'dist' / f'{NAME}_{tag[1:]}_SHA256SUMS'
+
+
+def install_packages(tag, work):
+    version = tag[1:]
+    dist = ROOT / 'dist'
+    sums = sums_path(tag)
+    zips = verify_sums(dist, version, sums.read_text())
+    host = '_'.join(run('go', 'env', 'GOOS', 'GOARCH').split())
+    check_version(version, zips, host, work)
+    with server(0, quiet=True) as app:
+        worker = threading.Thread(target=app.serve_forever, daemon=True)
+        worker.start()
+        try:
+            check_install(app, version, zips, host, work)
+        finally:
+            app.shutdown()
+            worker.join()
+
+
+def main():
+    usage = 'usage: python3 testkit/package.py v0.1.0 [--build-only | --install-only]'
+    stages = {(): ('build', 'install'), ('--build-only',): ('build',), ('--install-only',): ('install',)}
+    require(len(sys.argv) >= 2 and tuple(sys.argv[2:]) in stages, usage)
+    tag = sys.argv[1]
+    require(re.fullmatch(TAG, tag, re.ASCII), f'{tag!r} is not a release tag such as v0.1.0 or v0.1.0-rc.1')
+    selected = stages[tuple(sys.argv[2:])]
+    tools = {'build': ('goreleaser', 'go', 'git'), 'install': ('go', 'terraform')}
+    for stage in selected:
+        for tool in tools[stage]:
+            require(shutil.which(tool), f'{tool} is not on PATH')
+    # Checked before the cleanup below: a mistyped tag must not remove good packages.
+    if 'build' not in selected:
+        sums = sums_path(tag)
+        require(sums.is_file(), f'{sums.name} is not in dist/; build the packages first')
 
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
-        host = '_'.join(run('go', 'env', 'GOOS', 'GOARCH').split())
         try:
-            sums = build(ROOT, tag)
-            clone = work / 'clone'
-            run('git', 'clone', '--quiet', ROOT, clone)
-            again = build(clone, tag, GOCACHE=str(work / 'gocache'))
-            require(sums == again, f'two builds of this commit differ:\n{sums}\n{again}')
-            print('ok: a second build from a fresh clone has identical checksums')
-
-            zips = check_packages(ROOT / 'dist', version, sums, host, work)
-            print(f'ok: {len(zips)} archives, checksums, contents, build settings and manifest')
-
-            with server(0, quiet=True) as app:
-                worker = threading.Thread(target=app.serve_forever, daemon=True)
-                worker.start()
-                try:
-                    check_install(app, version, zips, host, work)
-                finally:
-                    app.shutdown()
-                    worker.join()
+            if 'build' in selected:
+                build_packages(tag, work)
+            if 'install' in selected:
+                install_packages(tag, work)
         except BaseException:
             # Do not leave complete-looking packages behind a failed check.
             shutil.rmtree(ROOT / 'dist', ignore_errors=True)
