@@ -63,4 +63,5 @@ The list holds every object the credentials can see. An empty list means that th
 | Diagnostic | What to do |
 | --- | --- |
 | `Cannot read Bonez agents` with an HTTP status | Check the organization and the token permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
-| `Cannot read Bonez agents` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. A list also fails on an invalid or duplicate item, and after 1,000 pages. |
+| `Cannot read Bonez agents` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. A list also fails on an invalid or duplicate item. |
+| `Cannot read Bonez agents` with `Stopped at the limit of 1,000 pages without reaching the last page.` | The provider reads at most 1,000 pages. Retry, and report it to Bonez if it continues. |

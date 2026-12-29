@@ -201,7 +201,7 @@ Rotate in this order, and never skip a step:
 | `bonez_runner` | `name` | `id`, `tag`, `status` (includes removed registrations) |
 | `bonez_plugin` | `name` | `active`, `version_count` |
 
-Each lookup requires one case-sensitive match. Agents and loops follow every `next_cursor` to check uniqueness; the other collections return a single list. No match, ambiguous names, repeated cursors and failed API requests produce plan errors. The [CLI checks](testkit/terraform.py) use `fixture-reader` to verify every output, including matches on later pages, then apply the output and require an empty second plan.
+Each lookup requires one case-sensitive match. Agents and loops follow every `next_cursor` to check uniqueness; the other collections return a single list. No match, ambiguous names, repeated cursors, more than 1,000 pages, a requested loop without `revision` and failed API requests produce plan errors. The [CLI checks](testkit/terraform.py) use `fixture-reader` to verify every output, including matches on later pages, then apply the output and require an empty second plan.
 
 ### List agents and loops
 
@@ -220,7 +220,7 @@ data "bonez_loops" "all" {}
 
 Both also expose `organization_id`, the organization the credentials select. Set the provider `organization_id` to fail the plan if they select another one.
 
-The sort is case-sensitive, so the order in which the API returns objects does not change the plan. An empty list means that there is no visible object. A denied or failed read, an invalid or duplicate item, a repeated cursor and more than 1,000 pages are errors, never an empty or partial list. The page limit also applies to the `bonez_agent` and `bonez_loop` lookups.
+The sort is case-sensitive, so the order in which the API returns objects does not change the plan. An empty list means that there is no visible object. A denied or failed read, an invalid or duplicate item, a loop without `revision`, a repeated cursor and more than 1,000 pages are errors, never an empty or partial list. The page limit also applies to the `bonez_agent` and `bonez_loop` lookups.
 
 The provider has no managed resource for agents or loops, so they cannot be imported. Skill listing waits for [bonez-io/bonez-api#8](https://github.com/bonez-io/bonez-api/issues/8).
 

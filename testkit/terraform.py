@@ -33,6 +33,15 @@ def copy_example(kind, module):
     return module
 
 
+def endless_pages(app, kind):
+    """Give kind exactly 1,000 empty pages with distinct cursors, where the last page still names a next one."""
+    cursor = None
+    for number in range(1000):
+        following = f'page-{number}'
+        app.pages[kind, cursor] = dict(items=[], next_cursor=following)
+        cursor = following
+
+
 def check_provider(app, env):
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -970,7 +979,16 @@ def check_discovery(app, module, tf):
     last['next_cursor'] = agents['next_cursor']
     tf('plan', code=1, error='repeated cursor')
     last['next_cursor'] = None
-    print('ok: unpublished revision, denied reads, exact matching, cross-page ambiguity and cursor loop')
+    pages = deepcopy(app.pages)
+    del app.pages['loops', None]['items'][0]['revision']
+    tf('plan', code=1, error='without the required')
+    app.pages = deepcopy(pages)
+    for kind in ('agents', 'loops'):
+        endless_pages(app, kind)
+        tf('plan', code=1, error='limit of 1,000 pages')
+        app.pages = deepcopy(pages)
+    print('ok: unpublished and missing revision, denied reads, exact matching, cross-page ambiguity, cursor loop '
+          'and page limit')
 
 
 def check_inventory(app, module, tf):
@@ -1041,6 +1059,17 @@ def check_inventory(app, module, tf):
         output = run('plan', code=1, error=failed)
         assert 'repeated cursor' in output, output
         app.pages.update(deepcopy(pages))
+        endless_pages(app, kind)
+        sent = len(app.page_requests)
+        output = run('plan', code=1, error=failed)
+        assert 'limit of 1,000 pages' in output, output
+        assert len(app.page_requests) - sent == 1000
+        app.pages = deepcopy(pages)
+        if kind == 'loops':
+            del app.pages[kind, cursor]['items'][0]['revision']
+            output = run('plan', code=1, error=failed)
+            assert 'without the required' in output, output
+            app.pages = deepcopy(pages)
         assert 'provider "bonez" {}' in config
         (single / 'main.tf').write_text(
             config.replace('provider "bonez" {}', 'provider "bonez" {\n  organization_id = "ws-123"\n}'))
@@ -1048,4 +1077,5 @@ def check_inventory(app, module, tf):
         sent = len(app.page_requests)
         run('plan', token='fixture-other', code=1, error='Bonez organization mismatch')
         assert len(app.page_requests) == sent
-    print('ok: denied reads, a repeated cursor and another organization fail the inventory instead of emptying it')
+    print('ok: denied reads, a repeated cursor, the page limit, a missing revision and another organization fail '
+          'the inventory instead of emptying it')
