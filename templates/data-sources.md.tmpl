@@ -23,6 +23,10 @@ description: |-
 This example creates a skill, then reads it with the data source. It reads the skill text from a `review.md` file in the module directory. To read an existing skill, set `name` to its name.
 
 {{ tffile "examples/skill/main.tf" }}
+{{- else if or (eq .Name "bonez_agents") (eq .Name "bonez_loops") -}}
+This example lists every agent and loop into one `inventory` output, keyed by handle and by name.
+
+{{ tffile "examples/inventory/main.tf" }}
 {{- else -}}
 This example reads several data sources into one output. The names in it are fixture names: replace them with exact names visible to your credentials.
 
@@ -33,6 +37,9 @@ This example reads several data sources into one output. The names in it are fix
 {{- if eq .Name "bonez_workspace" }}
 
 The credentials select the workspace, so there is no lookup argument.
+{{- else if or (eq .Name "bonez_agents") (eq .Name "bonez_loops") }}
+
+The list holds every object the credentials can see. An empty list means that there is no visible object. A read that fails is an error, never an empty or partial list.
 {{- else if ne .Name "bonez_skill" }}
 
 The lookup fails if no visible object matches, or if more than one does.
@@ -45,6 +52,12 @@ The lookup fails if no visible object matches, or if more than one does.
 | --- | --- |
 | `Cannot look up Bonez skill` | The detail has the HTTP status when the API answered. Check the name, the organization and the token permissions. |
 | `Invalid skill attribute` | Use a `name` that matches the pattern in the schema above. |
+{{- else if or (eq .Name "bonez_agents") (eq .Name "bonez_loops") -}}
+{{- $kind := slice .Name 6 -}}
+| Diagnostic | What to do |
+| --- | --- |
+| `Cannot read Bonez {{ $kind }}` with an HTTP status | Check the organization and the token permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
+| `Cannot read Bonez {{ $kind }}` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. A list also fails on an invalid or duplicate item, and after 1,000 pages. |
 {{- else -}}
 {{- $kind := slice .Name 6 -}}
 {{- $key := "name" }}{{ if eq $kind "agent" }}{{ $key = "handle" }}{{ end -}}
@@ -56,7 +69,7 @@ The lookup fails if no visible object matches, or if more than one does.
 | `Cannot read Bonez {{ $kind }}` with `No visible match` | Check the organization, the permissions and the exact `{{ $key }}`. |
 | `Cannot read Bonez {{ $kind }}` with `Multiple visible matches` | The `{{ $key }}` must be unique. |
 | `Cannot read Bonez {{ $kind }}` with an HTTP status | Check the organization and the token permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
-| `Cannot read Bonez {{ $kind }}` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. |
+| `Cannot read Bonez {{ $kind }}` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry.{{ if or (eq $kind "agent") (eq $kind "loop") }} A lookup also fails after 1,000 pages.{{ end }} |
 | `Invalid lookup` | Supply a nonblank `{{ $key }}`. |
 {{- end }}
 {{- end }}

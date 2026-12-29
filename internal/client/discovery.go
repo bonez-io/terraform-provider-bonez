@@ -4,11 +4,13 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 )
 
 var (
@@ -89,43 +91,98 @@ func (c *Client) Workspace(ctx context.Context) (Workspace, error) {
 	return w, nil
 }
 
-// Scan even after the first match: a later page may make the result ambiguous.
-func lookup[T any](ctx context.Context, c *Client, endpoint string, matches func(T) bool) (T, error) {
-	var result T
-	found := false
+// maxPages stops an endpoint that keeps returning new cursors.
+const maxPages = 1000
+
+// pages reads an endpoint and calls visit with the items of each page.
+func pages[T any](ctx context.Context, c *Client, endpoint string, visit func([]T) error) error {
 	seen := make(map[string]bool)
 	cursor := ""
-	for {
+	for range maxPages {
 		var page struct {
 			Items []T             `json:"items"`
 			Next  json.RawMessage `json:"next_cursor"`
 		}
 		if err := c.read(ctx, endpoint, cursor, &page); err != nil {
-			return result, err
+			return err
 		}
 		if page.Items == nil {
-			return result, ErrInvalidPage
+			return ErrInvalidPage
 		}
-		for _, item := range page.Items {
+		if err := visit(page.Items); err != nil {
+			return err
+		}
+		if (endpoint != "agents" && endpoint != "loops") || string(page.Next) == "null" {
+			return nil
+		}
+		if json.Unmarshal(page.Next, &cursor) != nil || cursor == "" || seen[cursor] {
+			return ErrInvalidPage
+		}
+		seen[cursor] = true
+	}
+	return ErrInvalidPage
+}
+
+// Scan even after the first match: a later page may make the result ambiguous.
+func lookup[T any](ctx context.Context, c *Client, endpoint string, matches func(T) bool) (T, error) {
+	var result T
+	found := false
+	err := pages(ctx, c, endpoint, func(items []T) error {
+		for _, item := range items {
 			if matches(item) {
 				if found {
-					return result, ErrAmbiguous
+					return ErrAmbiguous
 				}
 				result, found = item, true
 			}
 		}
-		if (endpoint != "agents" && endpoint != "loops") || string(page.Next) == "null" {
-			break
-		}
-		if json.Unmarshal(page.Next, &cursor) != nil || cursor == "" || seen[cursor] {
-			return result, ErrInvalidPage
-		}
-		seen[cursor] = true
+		return nil
+	})
+	if err == nil && !found {
+		err = ErrNoMatch
 	}
-	if !found {
-		return result, ErrNoMatch
+	return result, err
+}
+
+// list returns every item sorted by key, or no items with an error: a partial list would look complete.
+// key reports whether an item is valid.
+func list[T any](ctx context.Context, c *Client, endpoint string, key func(T) (string, bool)) ([]T, error) {
+	all := []T{} // not nil: an empty inventory is an empty list, not an unknown one
+	seen := make(map[string]bool)
+	err := pages(ctx, c, endpoint, func(items []T) error {
+		for _, item := range items {
+			k, valid := key(item)
+			if !valid || seen[k] {
+				return ErrInvalidPage
+			}
+			seen[k] = true
+			all = append(all, item)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return result, nil
+	slices.SortFunc(all, func(a, b T) int {
+		x, _ := key(a)
+		y, _ := key(b)
+		return cmp.Compare(x, y)
+	})
+	return all, nil
+}
+
+// Agents lists every agent visible in the bound organization.
+func (c *BoundClient) Agents(ctx context.Context) ([]Agent, error) {
+	return list(ctx, c.client, "agents", func(a Agent) (string, bool) {
+		return a.Handle, a.Handle != "" && a.DisplayName != "" && a.Version >= 1
+	})
+}
+
+// Loops lists every loop visible in the bound organization.
+func (c *BoundClient) Loops(ctx context.Context) ([]Loop, error) {
+	return list(ctx, c.client, "loops", func(l Loop) (string, bool) {
+		return l.Name, l.Name != "" && l.State != ""
+	})
 }
 
 func (c *Client) Agent(ctx context.Context, handle string) (Agent, error) {

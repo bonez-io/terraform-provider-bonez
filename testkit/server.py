@@ -150,7 +150,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {'code': 'unknown_path'})
         if self.command == 'GET' and (resource, None) in self.server.pages:
             cursor = parse_qs(parts.query, keep_blank_values=True).get('cursor', [None])[0]
-            page = self.server.pages.get((resource, cursor))
+            self.server.page_requests.append((workspace['id'], resource, cursor))
+            fault = self.server.page_faults.get((resource, cursor))
+            if fault:
+                return self.reply(fault[0], {'code': fault[1]})
+            pages = self.server.other_pages if other and (resource, None) in self.server.other_pages else self.server.pages
+            page = pages.get((resource, cursor))
             if page is None:
                 return self.reply(422, {'code': 'invalid_cursor'})
             return self.reply(200, page)
@@ -221,6 +226,13 @@ def server(port, quiet=False):
     app = HTTPServer(('127.0.0.1', port), Handler)
     app.quiet = quiet
     app.pages = discovery_pages()
+    app.other_pages = {  # what fixture-other lists instead
+        ('agents', None): dict(items=[dict(handle='other-agent', display_name='Other agent', version=2)],
+                               next_cursor=None),
+        ('loops', None): dict(items=[dict(name='other-loop', state='active', revision=1)], next_cursor=None),
+    }
+    app.page_faults = {}  # (resource, cursor) to (status, code)
+    app.page_requests = []  # (organization ID, resource, cursor) of each list read
     app.rigs = Rigs()
     app.other_rigs = Rigs()
     app.other_workspace = dict(id='ws-456', slug='other')
