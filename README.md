@@ -201,7 +201,7 @@ Rotate in this order, and never skip a step:
 | `bonez_runner` | `name` | `id`, `tag`, `status` (includes removed registrations) |
 | `bonez_plugin` | `name` | `active`, `version_count` |
 
-Each lookup requires one case-sensitive match. Agents and loops follow every `next_cursor` to check uniqueness; the other collections return a single list. No match, ambiguous names, repeated cursors, more than 1,000 pages, a requested loop without `revision` and failed API requests produce plan errors. The [CLI checks](testkit/terraform.py) use `fixture-reader` to verify every output, including matches on later pages, then apply the output and require an empty second plan.
+Each lookup requires one case-sensitive match. Agents and loops follow every `next_cursor` to check uniqueness; the other collections return a single list. No match, ambiguous names, repeated cursors, more than 1,000 pages, a match that omits a required field or sets it to `null` (a loop's `revision` may be `null`, but not omitted) and failed API requests produce plan errors. Incomplete objects that do not match are ignored. The [CLI checks](testkit/terraform.py) use `fixture-reader` to verify every output, including matches on later pages, then apply the output and require an empty second plan.
 
 ### List agents and loops
 

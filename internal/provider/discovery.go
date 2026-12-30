@@ -121,6 +121,7 @@ func discoveryError(diags *diag.Diagnostics, kind, key string, err error) {
 		return
 	}
 	var problem *client.APIError
+	var missing *client.MissingFieldError
 	detail := "The workspace API did not return a valid response."
 	switch {
 	case errors.Is(err, client.ErrNoMatch):
@@ -133,6 +134,8 @@ func discoveryError(diags *diag.Diagnostics, kind, key string, err error) {
 		detail = "Stopped at the limit of 1,000 pages without reaching the last page."
 	case errors.Is(err, client.ErrNoRevision):
 		detail = "The API returned a loop without the required `revision` field."
+	case errors.As(err, &missing):
+		detail = fmt.Sprintf("The API returned the %s without the required `%s` field.", kind, missing.Field)
 	case errors.As(err, &problem):
 		detail = fmt.Sprintf("Workspace API: HTTP %d. Check the organization and token permissions.", problem.Status)
 		if problem.Status == http.StatusForbidden {

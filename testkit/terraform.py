@@ -980,6 +980,44 @@ def check_discovery(app, module, tf):
     tf('plan', code=1, error='repeated cursor')
     last['next_cursor'] = None
     pages = deepcopy(app.pages)
+    # One source per module, so that the single API read is the one that the fixture edits.
+    for kind, key, name, fields in (
+            ('agent', 'handle', 'reviewer', ('display_name', 'version')),
+            ('loop', 'name', 'demo-review', ('state',)),
+            ('rig', 'name', 'Standard', ('id', 'builtin', 'ready')),
+            ('environment', 'name', 'dev', ('state', 'enabled', 'shared')),
+            ('runner', 'name', 'Runner', ('id', 'tag', 'status')),
+            ('plugin', 'name', 'review', ('active', 'version_count'))):
+        single = module.parent / f'discovery-{kind}'
+        single.mkdir()
+        (single / 'main.tf').write_text((module / 'main.tf').read_text().split('# Read one')[0]
+                                        + f'data "bonez_{kind}" "one" {{ {key} = "{name}" }}\n')
+        run = partial(tf, cwd=single)
+        run('init')
+
+        def edit(match, change):
+            def reply(value):
+                value = deepcopy(value)
+                for item in value['items']:
+                    if (item[key] == name) == match:
+                        change(item)
+                return value
+            # Put the target on the first page, because only the next reply is edited.
+            if (f'{kind}s', None) in app.pages:
+                app.pages[f'{kind}s', None] = dict(
+                    items=[i for (r, _), page in pages.items() if r == f'{kind}s' for i in page['items']],
+                    next_cursor=None)
+            app.edit_next, app.edit_reply = 'GET', reply
+
+        for field in fields:
+            edit(True, lambda item: item.pop(field))
+            # Terraform wraps long diagnostics, so compare without line breaks.
+            output = ' '.join(run('plan', code=1, error=f'Cannot read Bonez {kind}').replace('\u2502', ' ').split())
+            assert f'The API returned the {kind} without the required `{field}` field.' in output, output
+            edit(False, lambda item: item.pop(field))
+            run('plan')
+        app.pages = deepcopy(pages)
+    print('ok: each lookup names a required field that its match omits, and ignores other items')
     del app.pages['loops', None]['items'][0]['revision']
     tf('plan', code=1, error='without the required')
     app.pages = deepcopy(pages)
