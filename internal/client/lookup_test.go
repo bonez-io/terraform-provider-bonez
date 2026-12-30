@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -78,7 +80,47 @@ func TestLookupRequiredFields(t *testing.T) {
 			if got, err := lookup(append(slices.Clone(unrelated), valid)...); err != nil || got != kind.want {
 				t.Errorf("lookup = %#v, %v, want %#v", got, err, kind.want)
 			}
+			zero := reflect.Zero(reflect.TypeOf(kind.want)).Interface()
+			// Field names are case-sensitive. A variant follows the exact keys, where a
+			// case-insensitive decoder would let it win; a Go map would sort an upper-case one first.
+			appendKey := func(object, key string, value any) string {
+				return strings.TrimSuffix(object, "}") + "," + strings.TrimPrefix(encode(map[string]any{key: value}), "{")
+			}
 			for _, field := range required {
+				other, wrong := any(9), any("x")
+				switch kind.item[field].(type) {
+				case string:
+					other, wrong = "z", 7
+				case bool:
+					other = true
+				}
+				without := maps.Clone(kind.item)
+				delete(without, field)
+				variants := []string{strings.ToUpper(field), strings.ToUpper(field[:1]) + field[1:]}
+				if folded := strings.Replace(field, "s", "\u017f", 1); folded != field {
+					variants = append(variants, folded) // long s folds to s
+				}
+				for _, variant := range variants {
+					for _, value := range []any{other, wrong, nil} {
+						if got, err := lookup(appendKey(valid, variant, value)); err != nil || got != kind.want {
+							t.Errorf("extra %s %#v: lookup = %#v, %v, want %#v", variant, value, got, err, kind.want)
+						}
+					}
+					got, err := lookup(appendKey(encode(without), variant, other))
+					var missing *MissingFieldError
+					var reported bool
+					switch field {
+					case kind.key:
+						reported = errors.Is(err, ErrNoMatch)
+					case "revision":
+						reported = errors.Is(err, ErrNoRevision)
+					default:
+						reported = errors.As(err, &missing) && missing.Field == field
+					}
+					if !reported || got != zero {
+						t.Errorf("only %s: lookup = %#v, %v, want %s reported missing", variant, got, err, field)
+					}
+				}
 				if field == kind.key {
 					continue
 				}
@@ -93,7 +135,6 @@ func TestLookupRequiredFields(t *testing.T) {
 				if _, ok := kind.item[field].(string); ok {
 					broken["wrong type"][field] = 7
 				}
-				zero := reflect.Zero(reflect.TypeOf(kind.want)).Interface()
 				for name, item := range broken {
 					if field == "revision" && name == "null" {
 						continue // null means unpublished

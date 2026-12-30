@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 )
 
 var (
@@ -150,7 +152,6 @@ func pages[T any](ctx context.Context, c *Client, endpoint string, visit func([]
 // other items cannot change the result, so only their key is read.
 func lookup[T any](ctx context.Context, c *Client, endpoint, key, value string, required ...string) (T, error) {
 	var result, none T
-	var match json.RawMessage
 	var fields map[string]json.RawMessage
 	// Scan even after the first match: a later page may make the result ambiguous.
 	err := pages(ctx, c, endpoint, func(items []json.RawMessage) error {
@@ -160,23 +161,32 @@ func lookup[T any](ctx context.Context, c *Client, endpoint, key, value string, 
 			if json.Unmarshal(item, &candidate) != nil || json.Unmarshal(candidate[key], &name) != nil || name != value {
 				continue
 			}
-			if match != nil {
+			if fields != nil {
 				return ErrAmbiguous
 			}
-			match, fields = item, candidate
+			fields = candidate
 		}
 		return nil
 	})
 	if err != nil {
 		return none, err
 	}
-	if match == nil {
+	if fields == nil {
 		return none, ErrNoMatch
 	}
 	for _, field := range required {
 		if raw, ok := fields[field]; !ok || string(raw) == "null" {
 			return none, &MissingFieldError{Field: field}
 		}
+	}
+	// json.Unmarshal ignores case, so a key such as "Name" or "ſtate" could override the exact one.
+	// Contract names are lowercase snake_case: drop every other key.
+	maps.DeleteFunc(fields, func(k string, _ json.RawMessage) bool {
+		return strings.Trim(k, "abcdefghijklmnopqrstuvwxyz0123456789_") != ""
+	})
+	match, err := json.Marshal(fields)
+	if err != nil {
+		return none, err
 	}
 	if err := json.Unmarshal(match, &result); err != nil {
 		return none, err
