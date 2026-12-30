@@ -78,7 +78,7 @@ output "baseline" {
 - `id` (String) Rig ID.
 - `ready` (Boolean) Whether the API reports the rig as ready.
 
-The lookup fails if no visible object matches, or if more than one does.
+The lookup fails if no visible object matches, or if more than one does. It also fails if the match omits a required field; fields missing from other objects are ignored.
 
 ## Errors
 
@@ -88,4 +88,5 @@ The lookup fails if no visible object matches, or if more than one does.
 | `Cannot read Bonez rig` with `Multiple visible matches` | The `name` must be unique. |
 | `Cannot read Bonez rig` with an HTTP status | Check the organization and the token permissions. A service account needs the `workspace.read` or `workspace.terraform` grant. |
 | `Cannot read Bonez rig` with `The workspace API did not return a valid response.` or `Invalid discovery page or repeated cursor.` | Check `base_url` and retry. |
+| `Cannot read Bonez rig` with ``The API returned the rig without the required `<field>` field.`` | The matching item omits this field or sets it to null. The response does not match the API contract. Check `base_url`, and report it to Bonez if it continues. |
 | `Invalid lookup` | Supply a nonblank `name`. |

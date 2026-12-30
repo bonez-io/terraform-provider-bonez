@@ -23,6 +23,11 @@ var (
 	ErrOrganizationMismatch = errors.New("token selects a different organization")
 )
 
+// MissingFieldError means that the matching item omitted a required field or set it to null.
+type MissingFieldError struct{ Field string }
+
+func (e *MissingFieldError) Error() string { return "missing required field " + e.Field }
+
 type Workspace struct {
 	ID   string `json:"id" tfsdk:"id"`
 	Slug string `json:"slug" tfsdk:"slug"`
@@ -141,25 +146,42 @@ func pages[T any](ctx context.Context, c *Client, endpoint string, visit func([]
 	return ErrPageLimit
 }
 
-// Scan even after the first match: a later page may make the result ambiguous.
-func lookup[T any](ctx context.Context, c *Client, endpoint string, matches func(T) bool) (T, error) {
-	var result T
-	found := false
-	err := pages(ctx, c, endpoint, func(items []T) error {
+// lookup returns the one item whose key field equals value. It checks required only on that item:
+// other items cannot change the result, so only their key is read.
+func lookup[T any](ctx context.Context, c *Client, endpoint, key, value string, required ...string) (T, error) {
+	var result, none T
+	var match json.RawMessage
+	var fields map[string]json.RawMessage
+	// Scan even after the first match: a later page may make the result ambiguous.
+	err := pages(ctx, c, endpoint, func(items []json.RawMessage) error {
 		for _, item := range items {
-			if matches(item) {
-				if found {
-					return ErrAmbiguous
-				}
-				result, found = item, true
+			var candidate map[string]json.RawMessage
+			var name string
+			if json.Unmarshal(item, &candidate) != nil || json.Unmarshal(candidate[key], &name) != nil || name != value {
+				continue
 			}
+			if match != nil {
+				return ErrAmbiguous
+			}
+			match, fields = item, candidate
 		}
 		return nil
 	})
-	if err == nil && !found {
-		err = ErrNoMatch
+	if err != nil {
+		return none, err
 	}
-	return result, err
+	if match == nil {
+		return none, ErrNoMatch
+	}
+	for _, field := range required {
+		if raw, ok := fields[field]; !ok || string(raw) == "null" {
+			return none, &MissingFieldError{Field: field}
+		}
+	}
+	if err := json.Unmarshal(match, &result); err != nil {
+		return none, err
+	}
+	return result, nil
 }
 
 // list returns every item sorted by key, or no items with an error: a partial list would look complete.
@@ -211,11 +233,11 @@ func (c *BoundClient) Loops(ctx context.Context) ([]Loop, error) {
 }
 
 func (c *Client) Agent(ctx context.Context, handle string) (Agent, error) {
-	return lookup(ctx, c, "agents", func(a Agent) bool { return a.Handle == handle })
+	return lookup[Agent](ctx, c, "agents", "handle", handle, "display_name", "version")
 }
 
 func (c *Client) Loop(ctx context.Context, name string) (Loop, error) {
-	loop, err := lookup(ctx, c, "loops", func(l Loop) bool { return l.Name == name })
+	loop, err := lookup[Loop](ctx, c, "loops", "name", name, "state")
 	// Other loops are not checked because they cannot change the result.
 	if err == nil && loop.noRevision {
 		return Loop{}, ErrNoRevision
@@ -224,17 +246,17 @@ func (c *Client) Loop(ctx context.Context, name string) (Loop, error) {
 }
 
 func (c *Client) Rig(ctx context.Context, name string) (Rig, error) {
-	return lookup(ctx, c, "rigs", func(r Rig) bool { return r.Name == name })
+	return lookup[Rig](ctx, c, "rigs", "name", name, "id", "builtin", "ready")
 }
 
 func (c *Client) Environment(ctx context.Context, name string) (Environment, error) {
-	return lookup(ctx, c, "environments", func(e Environment) bool { return e.Name == name })
+	return lookup[Environment](ctx, c, "environments", "name", name, "state", "enabled", "shared")
 }
 
 func (c *Client) Runner(ctx context.Context, name string) (Runner, error) {
-	return lookup(ctx, c, "runners", func(r Runner) bool { return r.Name == name })
+	return lookup[Runner](ctx, c, "runners", "name", name, "id", "tag", "status")
 }
 
 func (c *Client) Plugin(ctx context.Context, name string) (Plugin, error) {
-	return lookup(ctx, c, "plugins", func(p Plugin) bool { return p.Name == name })
+	return lookup[Plugin](ctx, c, "plugins", "name", name, "active", "version_count")
 }
