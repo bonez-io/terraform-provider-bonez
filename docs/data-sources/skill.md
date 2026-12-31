@@ -64,4 +64,5 @@ output "revision" {
 | Diagnostic | What to do |
 | --- | --- |
 | `Cannot look up Bonez skill` | The detail has the HTTP status when the API answered. Check the name, the organization and the token permissions. |
+| `Cannot look up Bonez skill` with ``The API returned the skill without the required `<field>` field.`` | The response omits this field or sets it to null, which does not match the API contract. Check `base_url`, and report it to Bonez if it continues. |
 | `Invalid skill attribute` | Use a `name` that matches the pattern in the schema above. |

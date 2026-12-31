@@ -25,7 +25,7 @@ var (
 	ErrOrganizationMismatch = errors.New("token selects a different organization")
 )
 
-// MissingFieldError means that the matching item omitted a required field or set it to null.
+// MissingFieldError means that a response object omitted a required field or set it to null.
 type MissingFieldError struct{ Field string }
 
 func (e *MissingFieldError) Error() string { return "missing required field " + e.Field }

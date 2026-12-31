@@ -233,6 +233,9 @@ def check_provider(app, env):
             lost = copy_example(kind, work / f'lost-{kind}')
             check_lost_create(app, partial(tf, cwd=lost), kind)
 
+        incomplete = copy_example('skill', work / 'incomplete')
+        check_incomplete_skill(app, partial(tf, cwd=incomplete), incomplete)
+
         seed_examples(app)
         for kind in ('skill', 'rig'):
             module_copy = copy_example(kind, work / f'import-{kind}')
@@ -618,6 +621,104 @@ def check_lost_create(app, tf, kind):
     del rows[key]
     print(f'ok: {kind} lost create is read back and never resent, refused on a takeover or a differing, revised, '
           'read-only, built-in or incomplete readback, and recovered after a 503, an incomplete response or a late write')
+
+
+def without_field(row, field):
+    """A copy of a stored skill without one field, such as spec or spec.body."""
+    row = deepcopy(row)
+    *parents, key = field.split('.')
+    del (row[parents[0]] if parents else row)[key]
+    return row
+
+
+def check_incomplete_skill(app, tf, module):
+    main, body = module / 'main.tf', module / 'review.md'
+    config = main.read_text().split('data "bonez_skill"')[0]
+    text = body.read_text()
+    fields = ('spec', 'spec.description', 'spec.body')
+    empty = dict(description='', body='')
+    main.write_text(config)
+    tf('init')
+    before = deepcopy(app.rows)
+
+    def names(field, *args):
+        # Terraform wraps long diagnostics, so compare without line breaks and color codes.
+        output = ' '.join(tf(*args, '-no-color', code=1).replace('\u2502', ' ').split())
+        assert f'The API returned the skill without the required `{field}` field.' in output, output
+        return output
+
+    def puts():
+        return app.skill_requests.count('PUT')
+
+    def data_source():
+        main.write_text(config.split('resource "')[0] + 'data "bonez_skill" "repo" { name = "from-repo" }\n')
+        row = app.rows['from-repo']
+        for field in fields:
+            app.rows['from-repo'] = without_field(row, field)
+            assert 'Cannot look up Bonez skill' in names(field, 'plan')
+        app.rows['from-repo'] = {**row, 'spec': empty}
+        tf('apply', '-auto-approve')
+        [saved] = json.loads(tf('show', '-json'))['values']['root_module']['resources']
+        assert saved['address'] == 'data.bonez_skill.repo'
+        assert saved['values']['description'] == saved['values']['body'] == ''
+        app.rows['from-repo'] = row
+        main.write_text(config)
+
+    def refresh():
+        main.write_text(config)
+        tf('apply', '-auto-approve')
+        row, saved = app.rows[NAME], tf('state', 'pull')
+        for field in fields:
+            app.rows[NAME] = without_field(row, field)
+            assert 'Cannot read Bonez skill' in names(field, 'apply', '-refresh-only', '-auto-approve')
+            assert tf('state', 'pull') == saved
+            app.rows[NAME] = row
+            tf('plan', '-detailed-exitcode')
+        app.rows[NAME] = {**row, 'spec': empty}
+        tf('plan', '-detailed-exitcode', code=2)
+        app.rows[NAME] = row
+        tf('destroy', '-auto-approve')
+
+    def create():
+        main.write_text(config)
+        for field in fields:
+            sent = puts()
+            app.edit_next, app.edit_reply = 'PUT', partial(without_field, field=field)
+            tf('apply', '-auto-approve', error='Bonez skill create confirmed by reading it back')
+            assert app.edit_next is None and puts() - sent == 1
+            tf('plan', '-detailed-exitcode')
+            tf('destroy', '-auto-approve')
+
+            def revised(row):
+                row['revision'] = 2  # The stored row, so the readback cannot confirm the create.
+                return without_field(row, field)
+
+            sent = puts()
+            app.edit_next, app.edit_reply = 'PUT', revised
+            assert 'verify it and import it' in names(field, 'apply', '-auto-approve')
+            assert app.edit_next is None and puts() - sent == 1 and not tf('state', 'list').strip()
+            del app.rows[NAME]
+
+    def update():
+        main.write_text(config)
+        for field in fields:
+            tf('apply', '-auto-approve')
+            saved, sent = tf('state', 'pull'), puts()
+            body.write_text('Check the rollout plan.')
+            app.edit_next, app.edit_reply = 'PUT', partial(without_field, field=field)
+            output = names(field, 'apply', '-auto-approve')
+            assert 'Cannot update Bonez skill' in output and 'The write may have succeeded.' in output, output
+            assert app.edit_next is None and puts() - sent == 1 and tf('state', 'pull') == saved
+            assert app.rows[NAME]['spec']['body'] == 'Check the rollout plan.'
+            tf('plan', '-detailed-exitcode')
+            tf('destroy', '-auto-approve')
+            body.write_text(text)
+
+    for case in (data_source, refresh, create, update):
+        case()
+    assert app.rows == before
+    print('ok: an incomplete skill fails by field name in the data source, refresh, create and update, '
+          'and a sent empty string is accepted')
 
 
 def skill_block(address, name):
