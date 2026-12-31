@@ -714,11 +714,26 @@ def check_incomplete_skill(app, tf, module):
             tf('destroy', '-auto-approve')
             body.write_text(text)
 
-    for case in (data_source, refresh, create, update):
+    def destroy():
+        main.write_text(config)
+        for field in fields:
+            tf('apply', '-auto-approve')
+            row = without_field(app.rows[NAME], field)
+            app.rows[NAME] = deepcopy(row)
+            saved, sent = tf('state', 'pull'), len(app.skill_requests)
+            assert 'Cannot read Bonez skill' in names(field, 'destroy', '-auto-approve')
+            assert app.rows[NAME] == row and tf('state', 'pull') == saved
+            assert 'DELETE' not in app.skill_requests[sent:]
+            # The documented way out: skip the refresh and delete with the saved ETag.
+            tf('destroy', '-auto-approve', '-refresh=false')
+            assert app.skill_requests[sent:].count('DELETE') == 1
+            assert NAME not in app.rows and not tf('state', 'list').strip()
+
+    for case in (data_source, refresh, create, update, destroy):
         case()
     assert app.rows == before
-    print('ok: an incomplete skill fails by field name in the data source, refresh, create and update, '
-          'and a sent empty string is accepted')
+    print('ok: an incomplete skill fails by field name in the data source, refresh, create, update and destroy, '
+          'a sent empty string is accepted, and destroy without a refresh deletes the skill')
 
 
 def skill_block(address, name):
