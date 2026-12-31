@@ -66,6 +66,7 @@ With `count` or `for_each`, see [the README](https://github.com/bonez-io/terrafo
 | `Import by skill name` | The import ID must be the skill name, in the pattern shown for `name`. |
 | `Bonez skill is managed in a repository` | Edit the skill in Git, or read it with the `bonez_skill` data source. If you are applying a saved plan, check the credentials. |
 | `Cannot read Bonez skill` | Refreshing the skill failed. The detail has the HTTP status when the API answered. Reading needs the `workspace.read` or `workspace.terraform` grant, so check it on HTTP 403. |
+| `Cannot read Bonez skill`, `Cannot create Bonez skill`, `Cannot update Bonez skill` with ``The API returned the skill without the required `<field>` field.`` | The response omits this field or sets it to null, which does not match the API contract. Check `base_url`, and report it to Bonez if it continues. A failed refresh keeps the state. A failed create or update may have succeeded. |
 | `Read-only Bonez skill` | The skill is repository-managed. To keep it, use the `removed` block above. |
 | `Cannot create Bonez skill`, `Cannot update Bonez skill`, `Cannot delete Bonez skill` with HTTP 412 | The skill already exists or changed since planning. Make a fresh plan. Import an existing skill only after verifying its identity. |
 | The same titles with HTTP 409 | Check whether the skill is managed in a repository. |

@@ -41,6 +41,7 @@ func TestUncertainOutcome(t *testing.T) {
 		{"EOF", io.EOF, true},
 		{"timeout", context.DeadlineExceeded, true},
 		{"invalid response", errors.New("invalid skill response"), true},
+		{"missing field", &client.MissingFieldError{Field: "spec.body"}, true},
 		{"HTTP 201", &client.APIError{Status: 201}, true},
 		{"HTTP 204", &client.APIError{Status: 204}, true},
 		{"HTTP 401", &client.APIError{Status: 401}, false},

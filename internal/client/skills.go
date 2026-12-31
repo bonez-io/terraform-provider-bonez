@@ -152,14 +152,32 @@ func (c *BoundClient) call(ctx context.Context, method, name string, spec *Spec,
 		}
 		req.Header.Set("If-Match", etag)
 	}
-	etag, err = c.client.do(req, &out)
+	var reply struct {
+		Skill
+		// Pointers tell omitted or null text from an empty string that the API sent.
+		Spec *struct {
+			Description *string `json:"description"`
+			Body        *string `json:"body"`
+		} `json:"spec"`
+	}
+	etag, err = c.client.do(req, &reply)
 	if err != nil || method == "DELETE" {
 		return Skill{}, err
 	}
+	out = reply.Skill
 	out.ETag = etag
 	if out.Name != name || out.ETag == "" || out.ID == "" || out.Revision < 1 || out.ReadOnly == nil {
 		return Skill{}, fmt.Errorf("invalid skill response")
 	}
+	switch {
+	case reply.Spec == nil:
+		return Skill{}, &MissingFieldError{Field: "spec"}
+	case reply.Spec.Description == nil:
+		return Skill{}, &MissingFieldError{Field: "spec.description"}
+	case reply.Spec.Body == nil:
+		return Skill{}, &MissingFieldError{Field: "spec.body"}
+	}
+	out.Spec = Spec{Description: *reply.Spec.Description, Body: *reply.Spec.Body}
 	return out, nil
 }
 

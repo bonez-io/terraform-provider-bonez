@@ -73,15 +73,22 @@ func skillNotFound(err error) bool {
 	return errors.As(err, &problem) && problem.Status == http.StatusNotFound && problem.Code == "skill_not_found"
 }
 
+func missingSkillField(err *client.MissingFieldError) string {
+	return "The API returned the skill without the required `" + err.Field + "` field."
+}
+
 // nameNotChecked explains a failed name lookup before a create. It is only a warning: Terraform sends the same requests
 // at plan and apply, and an error during apply can leave a replaced skill deleted or its state misplaced.
 func nameNotChecked(err error) string {
 	cause := "No valid response received."
 	var auth diag.Diagnostics
 	var problem *client.APIError
+	var missing *client.MissingFieldError
 	switch {
 	case authError(&auth, err):
 		cause = auth[0].Detail()
+	case errors.As(err, &missing):
+		cause = missingSkillField(missing)
 	case errors.As(err, &problem):
 		cause = fmt.Sprintf("Workspace API: HTTP %d.", problem.Status)
 	}
@@ -94,6 +101,14 @@ func skillError(diags *diag.Diagnostics, operation string, err error) {
 	}
 	// Avoid echoing transport errors, payloads, or server-provided text.
 	detail := "No valid response received. The outcome may be unknown. " + reconcileHint("skill", operation, err)
+	var missing *client.MissingFieldError
+	if errors.As(err, &missing) {
+		detail = missingSkillField(missing)
+		// A read cannot change anything, so only a write is reported as uncertain.
+		if operation == "create" || operation == "update" {
+			detail += " The write may have succeeded. " + reconcileHint("skill", operation, err)
+		}
+	}
 	var problem *client.APIError
 	if errors.As(err, &problem) {
 		detail = fmt.Sprintf("Workspace API: HTTP %d. ", problem.Status)
